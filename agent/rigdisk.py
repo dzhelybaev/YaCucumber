@@ -102,6 +102,28 @@ def miner_status():
     return result.stdout.strip() or "unknown"
 
 
+def service_journal(token):
+    try:
+        result = subprocess.run(
+            ["journalctl", "-u", "rigdisk.service", "-n", "50", "--no-pager",
+             "--output=short-iso", "--truncate-newline"],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    output = result.stdout
+    if token:
+        output = output.replace(token, "[скрыто]")
+    output = re.sub(r"https?://[^\s<>]+", "[URL скрыт]", output, flags=re.I)
+    output = re.sub(
+        r"(?i)\b(?:authorization|(?:access_|refresh_)?token|client_secret|password|api[_-]?key)"
+        r"\s*[:=][^\r\n]*", "[секрет скрыт]", output,
+    )
+    return "\n".join(line[:320] for line in output.splitlines()[-50:])
+
+
 def gpu_status():
     try:
         result = subprocess.run(
@@ -167,6 +189,7 @@ def main():
             disk.write(rig + "/status.json", {
                 "id": rig_id, "name": socket.gethostname(), "seen": int(time.time()),
                 "uptime": uptime(), "miner": miner_status(), "gpu": gpu_status(),
+                "journal": service_journal(token),
             })
             for item in list(disk.files(inbox)):
                 if item["type"] == "file":

@@ -48,5 +48,27 @@ class CommandTest(unittest.TestCase):
             run.assert_not_called()
 
 
+class JournalTest(unittest.TestCase):
+    @patch.object(rigdisk.subprocess, "run")
+    def test_journal_is_scoped_bounded_and_redacted(self, run):
+        run.return_value.returncode = 0
+        run.return_value.stdout = "\n".join(
+            ["old entry"] * 55 + ["token: private-value", "active-oauth-value",
+                                   "https://disk.example/?signature=private-value", "x" * 500]
+        )
+        output = rigdisk.service_journal("active-oauth-value")
+        arguments = run.call_args.args[0]
+        self.assertEqual(arguments[:6], ["journalctl", "-u", "rigdisk.service", "-n", "50", "--no-pager"])
+        self.assertEqual(len(output.splitlines()), 50)
+        self.assertEqual(len(output.splitlines()[-1]), 320)
+        self.assertNotIn("private-value", output)
+        self.assertNotIn("active-oauth-value", output)
+
+    @patch.object(rigdisk.subprocess, "run")
+    def test_journal_failure_does_not_pass_through_output(self, run):
+        run.return_value.returncode = 1
+        self.assertIsNone(rigdisk.service_journal("active-oauth-value"))
+
+
 if __name__ == "__main__":
     unittest.main()

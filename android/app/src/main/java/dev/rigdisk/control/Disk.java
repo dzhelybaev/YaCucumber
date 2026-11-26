@@ -78,6 +78,15 @@ final class Disk {
                 "GET", true, null));
     }
 
+    void checkAccess() throws Exception {
+        api("", "app:/", "&fields=type");
+        String path = "app:/yacucumber-check-" + java.util.UUID.randomUUID() + ".json";
+        URI uri = URI.create(api("/upload", path, "&overwrite=false").getString("href"));
+        request(uri, "PUT", false, "{}".getBytes(StandardCharsets.UTF_8));
+        String encoded = URLEncoder.encode(path, StandardCharsets.UTF_8.name());
+        request(URI.create(API + "?permanently=true&path=" + encoded), "DELETE", true, null);
+    }
+
     JSONObject read(String path) throws Exception {
         URI uri = URI.create(api("/download", path, "").getString("href"));
         return new JSONObject(request(uri, "GET", false, null));
