@@ -1,5 +1,5 @@
 [Unit]
-Description=RigDisk agent
+Description=Cucumber agent
 Wants=network-online.target
 After=network-online.target
 ConditionPathExists=/etc/rigdisk/token
