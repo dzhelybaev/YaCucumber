@@ -1,0 +1,130 @@
+package dev.rigdisk.control;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
+final class Disk {
+    static final String RIGS = "app:/rigdisk-v1/rigs";
+    private static final String API = "https://cloud-api.yandex.net/v1/disk/resources";
+    private final String token;
+
+    Disk(String token) {
+        this.token = token;
+    }
+
+    static final class HttpError extends IOException {
+        final int status;
+
+        HttpError(int status) {
+            super("HTTP " + status);
+            this.status = status;
+        }
+    }
+
+    private String request(URI uri, String method, boolean authorize, byte[] payload)
+            throws IOException {
+        if (!"https".equals(uri.getScheme()) || uri.getHost() == null) {
+            throw new IOException("Требуется HTTPS");
+        }
+        HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
+        try {
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(10000);
+            connection.setReadTimeout(15000);
+            connection.setRequestMethod(method);
+            if (authorize) {
+                connection.setRequestProperty("Authorization", "OAuth " + token);
+            }
+            if (payload != null) {
+                connection.setDoOutput(true);
+                connection.setRequestProperty("Content-Type", "application/json");
+                connection.setFixedLengthStreamingMode(payload.length);
+                try (var output = connection.getOutputStream()) {
+                    output.write(payload);
+                }
+            }
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) {
+                throw new HttpError(status);
+            }
+            try (var input = connection.getInputStream()) {
+                var output = new java.io.ByteArrayOutputStream();
+                byte[] buffer = new byte[4096];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    if (output.size() + count > 1_048_576) {
+                        throw new IOException("Слишком большой ответ Диска");
+                    }
+                    output.write(buffer, 0, count);
+                }
+                return new String(output.toByteArray(), StandardCharsets.UTF_8);
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private JSONObject api(String suffix, String path, String query) throws Exception {
+        String encoded = URLEncoder.encode(path, StandardCharsets.UTF_8.name());
+        return new JSONObject(request(URI.create(API + suffix + "?path=" + encoded + query),
+                "GET", true, null));
+    }
+
+    JSONObject read(String path) throws Exception {
+        URI uri = URI.create(api("/download", path, "").getString("href"));
+        return new JSONObject(request(uri, "GET", false, null));
+    }
+
+    void send(String id, String action, String commandId) throws Exception {
+        String path = RIGS + "/" + id + "/commands/" + commandId + ".json";
+        URI uri = URI.create(api("/upload", path, "&overwrite=false").getString("href"));
+        JSONObject command = new JSONObject().put("rig", id).put("action", action)
+                .put("expires", System.currentTimeMillis() / 1000 + 180);
+        request(uri, "PUT", false, command.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    List<JSONObject> rigs() throws Exception {
+        List<JSONObject> rigs = new ArrayList<>();
+        int offset = 0;
+        while (true) {
+            JSONArray items;
+            try {
+                items = api("", RIGS, "&limit=100&offset=" + offset + "&fields=_embedded.items.name,_embedded.items.type")
+                        .getJSONObject("_embedded").getJSONArray("items");
+            } catch (HttpError error) {
+                if (error.status == 404 && offset == 0) {
+                    return rigs;
+                }
+                throw error;
+            }
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject item = items.getJSONObject(i);
+                String id = item.getString("name");
+                if ("dir".equals(item.getString("type")) && id.matches("[0-9a-f]{32}")) {
+                    try {
+                        JSONObject status = read(RIGS + "/" + id + "/status.json");
+                        status.put("id", id);
+                        try {
+                            status.put("result", read(RIGS + "/" + id + "/result.json"));
+                        } catch (HttpError error) {
+                            if (error.status != 404) throw error;
+                        }
+                        rigs.add(status);
+                    } catch (HttpError error) {
+                        if (error.status != 404) throw error;
+                    }
+                }
+            }
+            if (items.length() < 100) return rigs;
+            offset += items.length();
+        }
+    }
+}

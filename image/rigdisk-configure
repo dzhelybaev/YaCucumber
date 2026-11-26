@@ -1,0 +1,16 @@
+#!/bin/bash
+set -euo pipefail
+if [[ $EUID != 0 ]]; then
+    echo 'Запустите через sudo.' >&2
+    exit 1
+fi
+read -r -s -p 'OAuth-токен Яндекс Диска: ' token
+printf '\n'
+[[ -n $token ]]
+install -d -m 0700 /etc/rigdisk
+umask 077
+tmp=$(mktemp /etc/rigdisk/.token.XXXXXX)
+trap 'rm -f -- "$tmp"' EXIT
+printf '%s\n' "$token" > "$tmp"
+mv -f -- "$tmp" /etc/rigdisk/token
+systemctl restart rigdisk.service

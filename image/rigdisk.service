@@ -1,0 +1,22 @@
+[Unit]
+Description=RigDisk agent
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/rigdisk/token
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/lib/rigdisk/rigdisk.py
+LoadCredential=token:/etc/rigdisk/token
+StateDirectory=rigdisk
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=15
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/rigdisk
+
+[Install]
+WantedBy=multi-user.target
