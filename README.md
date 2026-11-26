@@ -35,8 +35,26 @@ YaCucumber (прежние названия Cucumber и RigDisk) управля�
 | UI | Android SDK Views |
 | compileSdk / targetSdk / minSdk | 36 / 36 / 26 |
 
-- **ISO.** Возьмите официальный [Debian netinst](https://www.debian.org/distrib/netinst) и проверьте его по опубликованным контрольным суммам. С установленным `xorriso` запустите `image/build.sh debian-13.8.0-amd64-netinst.iso yacucumber-amd64.iso`.
-- **APK для испытаний.** Установите Android SDK Platform 36 и Build Tools 36.0.0, укажите путь к SDK через `ANDROID_HOME`. В каталоге `android` выполните `./gradlew :app:assembleDebug`. Результат находится в `app/build/outputs/apk/debug/app-debug.apk`. Для распространения обновлений потребуется постоянный ключ подписи.
+### ISO на Windows 10 через WSL
+
+1. [Скачайте исходники версии 0.2](https://github.com/dzhelybaev/YaCucumber/tree/version/v0.2) и распакуйте их в `C:\YaCucumber`. Проверьте, что сценарий находится по пути `C:\YaCucumber\image\build.sh`.
+2. Скачайте [Debian 13.8 amd64 netinst](https://www.debian.org/distrib/netinst), проверьте его по контрольной сумме Debian и положите `debian-13.8.0-amd64-netinst.iso` в папку проекта.
+3. Если `xorriso` ещё не установлен, выполните в Debian под WSL `sudo apt update && sudo apt install xorriso`. Затем выполните:
+
+   ```bash
+   cd /mnt/c/YaCucumber
+   bash image/build.sh debian-13.8.0-amd64-netinst.iso yacucumber-0.2-amd64.iso
+   xorriso -indev yacucumber-0.2-amd64.iso -report_el_torito plain
+   ```
+
+Готовый образ появится в `C:\YaCucumber\yacucumber-0.2-amd64.iso`. Последняя команда должна показать загрузочные записи BIOS и UEFI. Если исходный ISO остался в другой папке, укажите его фактический путь первым аргументом `image/build.sh`, например `/mnt/c/Cucumber/debian-13.8.0-amd64-netinst.iso`.
+
+### APK для испытаний на Windows
+
+[README для Android Studio](android/README.md) находится в каталоге `android`.
+
+1. В Android Studio откройте `C:\YaCucumber\android` и установите Android SDK Platform 36 и Build Tools 36.0.0 через **SDK Manager**. В качестве Gradle JDK используйте совместимый JDK 17 или 21.
+2. В PowerShell из папки `C:\YaCucumber\android` выполните `.\gradlew.bat :app:assembleDebug`. APK появится в `app/build/outputs/apk/debug/app-debug.apk`. Для установки поверх прежнего APK нужна та же подпись.
 
 ## Проверка логики
 
