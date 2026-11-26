@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 if [[ $# != 2 ]]; then
-    echo 'Usage: build.sh verified-debian-netinst.iso cucumber-amd64.iso' >&2
+    echo 'Usage: build.sh verified-debian-netinst.iso yacucumber-amd64.iso' >&2
     exit 2
 fi
 [[ -f $1 && ! -e $2 ]]
@@ -31,4 +31,4 @@ xorriso -indev "$1" -outdev "$2" \
     -map "$temp/boot/grub/grub.cfg" /boot/grub/grub.cfg \
     -map "$temp/md5sum.txt" /md5sum.txt \
     -map "$temp/rigdisk" /rigdisk \
-    -boot_image any replay -volid CUCUMBER_0_1_AMD64
+    -boot_image any replay -volid YACUCUMBER_0_1_AMD64

@@ -1,5 +1,5 @@
 [Unit]
-Description=Cucumber agent
+Description=YaCucumber agent
 Wants=network-online.target
 After=network-online.target
 ConditionPathExists=/etc/rigdisk/token
