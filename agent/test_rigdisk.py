@@ -245,5 +245,21 @@ class RemoteAdministrationTest(unittest.TestCase):
                 self.assertEqual(run.call_count, 3)
 
 
+class ExtendedFlightSheetTest(unittest.TestCase):
+    def test_miner_settings_are_saved_without_running_an_installer(self):
+        sheet = {"name": "Test", "miner": "custom", "algorithm": "test", "wallet": "public-address",
+                 "worker": "rig-1", "pool": "pool.example:1000\nbackup.example:1000",
+                 "install_url": "https://example.org/miner.tar.gz",
+                 "wallet_template": "%WAL%.%WORKER_NAME%", "password": "x", "extra": "--gpu 0"}
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                rigdisk, "STATE", pathlib.Path(directory)), patch.object(rigdisk.subprocess, "run") as run:
+            self.assertTrue(rigdisk.apply_flight_sheet(sheet))
+            self.assertEqual(json.loads((rigdisk.STATE / "flight-sheet.conf").read_text()), sheet)
+            self.assertEqual(rigdisk.active_flight_sheet(),
+                             {"name": "Test", "miner": "custom", "algorithm": "test"})
+            self.assertFalse(rigdisk.apply_flight_sheet({**sheet, "install_url": "file:///tmp/miner"}))
+            run.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

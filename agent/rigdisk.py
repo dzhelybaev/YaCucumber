@@ -180,9 +180,11 @@ class Disk:
         self.api("", "DELETE", path=path, permanently="true")
 
 
-def atomic(path, value):
+def atomic(path, value, mode=None):
     temporary = path.with_suffix(".tmp")
     with temporary.open("w") as output:
+        if mode is not None:
+            os.fchmod(output.fileno(), mode)
         output.write(value)
         output.flush()
         os.fsync(output.fileno())
@@ -401,20 +403,37 @@ def set_gpu_clock(payload):
     return subprocess.run(command, capture_output=True, timeout=10, check=False).returncode == 0
 
 
-def apply_flight_sheet(sheet):
+def valid_flight_sheet(sheet):
     limits = {"name": 80, "miner": 40, "algorithm": 48, "wallet": 256,
-              "worker": 80, "pool": 256}
-    if not isinstance(sheet, dict) or sheet.keys() != limits.keys():
+              "worker": 80, "pool": 1024}
+    optional = {"install_url": 1024, "wallet_template": 256, "password": 256, "extra": 256}
+    if (not isinstance(sheet, dict) or not limits.keys() <= sheet.keys()
+            or not sheet.keys() <= (limits.keys() | optional.keys())):
         return False
-    for field, maximum in limits.items():
-        value = sheet[field]
+    for field, value in sheet.items():
+        maximum = limits[field] if field in limits else optional[field]
         if (not isinstance(value, str) or len(value) > maximum
-                or any(ord(character) < 32 or ord(character) == 127 for character in value)
-                or (field != "worker" and not value.strip())):
+                or any((ord(c) < 32 and not (field == "pool" and c in "\r\n"))
+                       or ord(c) == 127 for c in value)
+                or (field in limits and field != "worker" and not value.strip())):
+            return False
+    url = sheet.get("install_url")
+    if url:
+        try:
+            parsed = urllib.parse.urlsplit(url)
+            if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None:
+                return False
+        except ValueError:
             return False
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", sheet["miner"]):
         return False
     if not re.fullmatch(r"[A-Za-z0-9_./-]+", sheet["algorithm"]):
+        return False
+    return True
+
+
+def apply_flight_sheet(sheet):
+    if not valid_flight_sheet(sheet):
         return False
     atomic(STATE / "flight-sheet.conf", json.dumps(sheet, ensure_ascii=False))
     return True
@@ -468,7 +487,7 @@ def update_agent(digest):
     atomic(STATE / "agent-previous.py", previous)
     confirmed = False
     try:
-        atomic(AGENT_PATH, source_text)
+        atomic(AGENT_PATH, source_text, 0o644)
         if subprocess.run(["systemctl", "restart", "rigdisk.service"], timeout=30, check=False).returncode == 0:
             deadline = time.monotonic() + 90
             while time.monotonic() < deadline:
@@ -478,7 +497,7 @@ def update_agent(digest):
                 time.sleep(2)
     finally:
         if not confirmed:
-            atomic(AGENT_PATH, previous)
+            atomic(AGENT_PATH, previous, 0o644)
             subprocess.run(["systemctl", "restart", "rigdisk.service"], timeout=30, check=True)
     return False, "Новая версия не вышла на связь. Восстановлена предыдущая версия."
 
@@ -599,7 +618,8 @@ def publish_maintenance(disk, rig):
                     maintenance_result(path, "uncertain", "Команда прервалась. Проверьте состояние рига.")
                     result = json.loads(path.read_text())
         if result.get("published") != result["status"]:
-            disk.write(f"{rig}/maintenance-results/{path.name}", result)
+            disk.write(f"{rig}/maintenance-results/{path.name}",
+                       {key: value for key, value in result.items() if key != "sheet"})
             # Preserve worker updates that arrived during the upload.
             if result["status"] not in ("queued", "running"):
                 result["published"] = result["status"]
@@ -617,8 +637,8 @@ def queue_maintenance(path, profile):
     path.parent.mkdir(mode=0o700, exist_ok=True)
     if path.exists():
         return
-    atomic(path, json.dumps({"id": path.stem, "profile": profile, "status": "queued",
-                             "at": int(time.time())}))
+    receipt = {"id": path.stem, "profile": profile, "status": "queued", "at": int(time.time())}
+    atomic(path, json.dumps(receipt))
     try:
         launch = subprocess.run(["systemctl", "start", "--no-block",
                                  f"rigdisk-maintenance@{path.stem}.service"],
@@ -719,12 +739,15 @@ def main():
                 ready = True
             publish_maintenance(disk, rig)
             gpu, gpu_ids = gpu_status()
+            miner = miner_status()
+            flight_sheet = active_flight_sheet()
             disk.write(rig + "/status.json", {
                 "id": rig_id, "name": socket.gethostname(), "seen": int(time.time()),
-                "uptime": uptime(), "miner": miner_status(), "gpu": gpu, "gpu_ids": gpu_ids,
+                "uptime": uptime(), "miner": miner, "gpu": gpu, "gpu_ids": gpu_ids,
                 "journal": service_journal(token),
-                "flight_sheet_supported": True, "flight_sheet": active_flight_sheet(),
+                "flight_sheet_supported": True, "flight_sheet": flight_sheet,
                 "maintenance_supported": MAINTENANCE_UNIT.is_file(),
+                "extended_flight_sheet_supported": True,
                 "ssh_service_supported": MAINTENANCE_UNIT.is_file(),
                 "disk_commands": sorted(disk_commands()) if MAINTENANCE_UNIT.is_file() else [],
                 "disk_command_targets": sorted(set(local_disk_commands()) | {"poweroff"})

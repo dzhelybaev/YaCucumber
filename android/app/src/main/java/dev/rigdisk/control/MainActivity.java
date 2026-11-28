@@ -435,7 +435,10 @@ public class MainActivity extends Activity {
                 showResult(rig, id);
                 showActions(rig, id, name);
             }
-            default -> showGpuGrid(rig, id);
+            default -> {
+                showMinerStats(rig);
+                showGpuGrid(rig, id);
+            }
         }
     }
 
@@ -518,6 +521,20 @@ public class MainActivity extends Activity {
                 startActivity(new android.content.Intent(this, SshActivity.class)
                         .putExtra("rig", id).putExtra("name", name).putExtra("dark", darkTheme)));
         settingsButton(cards, "Журнал").setOnClickListener(view -> showJournal(id, name));
+    }
+
+    private void showMinerStats(JSONObject rig) {
+        JSONObject sheet = rig.optJSONObject("flight_sheet");
+        boolean running = "active".equals(rig.optString("miner"));
+        LinearLayout summary = new LinearLayout(this);
+        summary.setOrientation(LinearLayout.VERTICAL);
+        summary.setPadding(dp(8), dp(6), dp(8), dp(6));
+        summary.setBackground(panelSurface(darkTheme ? 0xFF1B2B21 : 0xFFEAF4E9, 8));
+        String name = sheet == null ? "Майнер" : sheet.optString("miner", "Майнер");
+        summary.addView(label(name + (running ? " · Служба запущена" : " · Служба не запущена"), 14));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(8);
+        cards.addView(summary, params);
     }
 
     private void showGpuGrid(JSONObject rig, String id) {
@@ -612,7 +629,7 @@ public class MainActivity extends Activity {
                 : "Сохранён на риге · " + current.optString("name"), 16));
         Button create = settingsButton(cards, "Создать полётный лист");
         create.setEnabled(online(rig) && rig.optBoolean("flight_sheet_supported"));
-        create.setOnClickListener(view -> editFlightSheet(id));
+        create.setOnClickListener(view -> editFlightSheet(rig, id));
         if (!rig.optBoolean("flight_sheet_supported")) {
             cards.addView(label("Для применения полётного листа обновите агент рига.", 14));
         }
@@ -688,53 +705,75 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void editFlightSheet(String id) {
+    private void editFlightSheet(JSONObject rig, String id) {
         LinearLayout form = editorForm();
-        String[] keys = {"name", "miner", "algorithm", "wallet", "worker", "pool"};
-        String[] labels = {"Название полётного листа", "Майнер", "Хеш-алгоритм",
-                "Публичный адрес / логин пула", "Имя воркера (необязательно)", "Адрес пула"};
-        int[] limits = {80, 40, 48, 256, 80, 256};
-        EditText[] fields = new EditText[keys.length];
+        boolean advanced = rig.optBoolean("extended_flight_sheet_supported");
+        String[] keys = {"name", "miner", "algorithm", "wallet", "worker", "pool",
+                "install_url", "wallet_template", "password", "extra"};
+        String[] labels = {"Название полётного листа", "Имя майнера", "Хеш-алгоритм",
+                "Публичный адрес / логин пула", "Имя воркера", "Адреса пулов",
+                "Установочный URL", "Шаблон кошелька и воркера", "Пароль пула",
+                "Дополнительные параметры"};
+        int[] limits = {80, 40, 48, 256, 80, advanced ? 1024 : 256, 1024, 256, 256, 256};
+        int[] order = advanced ? new int[]{0, 1, 6, 2, 3, 4, 7, 5, 8, 9}
+                : new int[]{0, 1, 2, 3, 4, 5};
+
         JSONObject draft;
         try {
             draft = new JSONObject(preferences.getString("sheet-" + id, "{}"));
         } catch (JSONException error) {
             draft = new JSONObject();
         }
-        for (int i = 0; i < keys.length; i++) {
+        EditText[] fields = new EditText[keys.length];
+        for (int i : order) {
+            form.addView(label(labels[i], 14));
             fields[i] = editorField(form, labels[i], limits[i]);
-            fields[i].setText(draft.optString(keys[i]));
+            if (i == 5 && advanced) {
+                fields[i].setSingleLine(false);
+                fields[i].setMinLines(2);
+                fields[i].setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                        | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            } else if (i == 6) {
+                fields[i].setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+            } else if (i == 8) {
+                fields[i].setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            }
+            fields[i].setText(i == 8 ? "" : draft.optString(keys[i]));
             if (i == 3) settingsButton(form, "Выбрать кошелёк")
                     .setOnClickListener(view -> editWallet(id, fields[3]));
         }
-        form.addView(label("Риг сохранит настройки для совместимой службы майнера.", 14));
-        AlertDialog dialog = editor("Полётный лист", form, "Отправить на риг");
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        if (advanced) {
+            form.addView(label("Ссылка и параметры сохраняются в листе для службы майнера на риге.", 14));
+        }
+        AlertDialog editorDialog = editor("Создать полётный лист", form, "Отправить на риг");
+        editorDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             if (busy) return;
             JSONObject sheet = new JSONObject();
             try {
-                for (int i = 0; i < keys.length; i++) {
+                for (int i : order) {
                     String value = fields[i].getText().toString().trim();
-                    if (value.isEmpty() && i != 4) {
+                    if (value.isEmpty() && i < 6 && i != 4) {
                         fields[i].setError("Заполните поле");
                         return;
                     }
                     sheet.put(keys[i], value);
                 }
+                if (!sheet.optString("miner").matches("[A-Za-z0-9_.-]+")) {
+                    fields[1].setError("Допустимы латиница, цифры, точка, дефис и подчёркивание");
+                    return;
+                }
+                if (!sheet.optString("algorithm").matches("[A-Za-z0-9_./-]+")) {
+                    fields[2].setError("Проверьте имя алгоритма");
+                    return;
+                }
+                JSONObject saved = new JSONObject(sheet.toString());
+                saved.remove("password");
+                preferences.edit().putString("sheet-" + id, saved.toString()).apply();
+                editorDialog.dismiss();
+                send(id, "flight-sheet", sheet);
             } catch (JSONException error) {
-                throw new IllegalStateException(error);
+                showError(error);
             }
-            if (!sheet.optString("miner").matches("[A-Za-z0-9_.-]+")) {
-                fields[1].setError("Допустимы латиница, цифры, точка, дефис и подчёркивание");
-                return;
-            }
-            if (!sheet.optString("algorithm").matches("[A-Za-z0-9_./-]+")) {
-                fields[2].setError("Проверьте имя алгоритма");
-                return;
-            }
-            preferences.edit().putString("sheet-" + id, sheet.toString()).apply();
-            dialog.dismiss();
-            send(id, "flight-sheet", sheet);
         });
     }
 
@@ -1115,7 +1154,7 @@ public class MainActivity extends Activity {
                 .setView(scroll)
                 .setNegativeButton("Закрыть", null)
                 .setNeutralButton("Копировать", null)
-                .setPositiveButton("Проверить ответ", (dialog, which) ->
+                .setPositiveButton("Проверить ответ", (answerDialog, which) ->
                         readMaintenance(id, name, commandId))
                 .show();
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> copyText("Ответ рига", content));
