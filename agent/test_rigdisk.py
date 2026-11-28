@@ -280,5 +280,67 @@ class MinerTelemetryTest(unittest.TestCase):
                                  (None, []))
 
 
+class NvidiaRunfileTest(unittest.TestCase):
+    url = "https://ru.download.nvidia.com/XFree86/Linux-x86_64/615.78.08/NVIDIA-Linux-x86_64-615.78.08.run"
+
+    def test_restricts_source_and_requires_matching_version(self):
+        def request(url):
+            return rigdisk.nvidia_runfile_request({"url": url, "sha256": "1" * 64})
+
+        self.assertEqual(request(self.url)["version"], "615.78.08")
+        self.assertIsNone(request(self.url.replace("nvidia.com", "nvidia.com.example.org")))
+        self.assertIsNone(request(self.url.replace("-615.78.08.run", "-610.10.10.run")))
+        self.assertIsNone(rigdisk.nvidia_runfile_request({"url": self.url, "sha256": "missing"}))
+
+    def test_mismatched_digest_never_runs_installer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = pathlib.Path(directory)
+            job = {"driver": {"url": self.url, "sha256": "1" * 64}, "status": "running"}
+            receipt = state / "receipt.json"
+            receipt.write_text(json.dumps(job))
+            with (patch.object(rigdisk, "STATE", state),
+                  patch.object(rigdisk, "nvidia_install_preflight"),
+                  patch.object(rigdisk.urllib.request, "build_opener") as opener,
+                  patch.object(rigdisk.subprocess, "run") as run):
+                opener.return_value.open.return_value = io.BytesIO(b"unverified")
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    rigdisk.run_nvidia_install(receipt, job)
+                run.assert_not_called()
+
+    def test_verifies_loaded_version_after_reboot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "job.json"
+            waiting = {"status": "reboot-required", "version": "615.78.08", "boot_id": "old"}
+            path.write_text(json.dumps(waiting))
+            with (patch.object(rigdisk, "linux_boot_id", return_value="new"),
+                  patch.object(rigdisk, "system_command", return_value="615.78.08")):
+                self.assertEqual(rigdisk.check_nvidia_after_reboot(path, waiting)["status"], "done")
+
+    def test_read_only_clock_command_queries_current_frequencies(self):
+        args = rigdisk.DISK_COMMANDS["nvtool --clocks"]
+        self.assertEqual(args[0], "/usr/bin/nvidia-smi")
+        self.assertIn("clocks.current.graphics", args[1])
+        self.assertIn("clocks.current.memory", args[1])
+
+
+class MinerLogTest(unittest.TestCase):
+    def test_reads_matches_and_tail_without_following_links(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                rigdisk, "MINER_LOG_ROOT", pathlib.Path(directory)):
+            root = pathlib.Path(directory)
+            log = root / "pminer.log"
+            log.write_text("тест: started\npassword=private\ninfo\nдиагностика OK\n")
+            payload = {"path": str(log), "filter": "тест:|диагностика", "lines": 2}
+            result = rigdisk.read_miner_log(rigdisk.miner_log_request(payload))
+            self.assertIn("тест: started", result)
+            self.assertIn("Последние строки:\ninfo\nдиагностика OK", result)
+            self.assertNotIn("private", result)
+            self.assertIsNone(rigdisk.miner_log_request({**payload, "path": directory + "/../other.log"}))
+            linked = root / "linked.log"
+            linked.symlink_to(log)
+            with self.assertRaises(OSError):
+                rigdisk.read_miner_log(rigdisk.miner_log_request({**payload, "path": str(linked)}))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -514,13 +514,16 @@ public class MainActivity extends Activity {
         settingsButton(cards, "Обслуживание").setOnClickListener(view ->
                 showMaintenance(id, name, online(rig), rig.optBoolean("maintenance_supported"),
                         rig.optBoolean("ssh_service_supported"), rig.optString("agent_digest"),
-                        rig.optBoolean("agent_update_supported")));
+                        rig.optBoolean("agent_update_supported"), rig.optBoolean("nvidia_runfile_supported")));
         settingsButton(cards, "Команда через Яндекс Диск").setOnClickListener(view ->
                 showDiskCommand(id, name, rig.optJSONArray("disk_commands"),
                         rig.optJSONArray("disk_command_targets")));
         settingsButton(cards, "SSH · Выполнить команду").setOnClickListener(view ->
                 startActivity(new android.content.Intent(this, SshActivity.class)
                         .putExtra("rig", id).putExtra("name", name).putExtra("dark", darkTheme)));
+        if (rig.optBoolean("miner_log_supported")) {
+            settingsButton(cards, "Логи майнера").setOnClickListener(view -> showMinerLog(rig, id, name));
+        }
         settingsButton(cards, "Журнал").setOnClickListener(view -> showJournal(id, name));
     }
 
@@ -1244,7 +1247,8 @@ public class MainActivity extends Activity {
     }
 
     private void showMaintenance(String id, String name, boolean online, boolean supported,
-                                 boolean sshServiceSupported, String agentDigest, boolean agentUpdateSupported) {
+                                 boolean sshServiceSupported, String agentDigest, boolean agentUpdateSupported,
+                                 boolean runfileSupported) {
         if (busy || disk == null) return;
         String key = "maintenance-" + id;
         String last = preferences.getString(key, "");
@@ -1263,6 +1267,21 @@ public class MainActivity extends Activity {
             settingsButton(form, "Проверить ответ последней команды").setOnClickListener(view -> {
                 dialog.dismiss();
                 readMaintenance(id, name, last);
+            });
+        }
+        String lastDriver = preferences.getString("nvidia-driver-" + id, "");
+        if (!lastDriver.isEmpty()) {
+            settingsButton(form, "Ответ установки NVIDIA").setOnClickListener(view -> {
+                dialog.dismiss();
+                readMaintenance(id, name, lastDriver);
+            });
+        }
+        if (runfileSupported) {
+            Button driver = settingsButton(form, "Установить NVIDIA по ссылке");
+            driver.setEnabled(online);
+            driver.setOnClickListener(view -> {
+                dialog.dismiss();
+                showNvidiaInstaller(id, name);
             });
         }
         if (!agentDigest.isEmpty()) {
@@ -1296,6 +1315,37 @@ public class MainActivity extends Activity {
         dialog.show();
     }
 
+    private void showNvidiaInstaller(String id, String name) {
+        LinearLayout form = editorForm();
+        form.addView(label("Официальный NVIDIA .run для Linux x86-64", 14));
+        EditText url = editorField(form, "HTTPS-ссылка на установщик", 512);
+        url.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        EditText sha = editorField(form, "SHA-256 установщика", 64);
+        sha.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        form.addView(label("Перед запуском остановите майнер. После установки перезагрузите риг вручную.", 14));
+        AlertDialog dialog = editor("Установить NVIDIA · " + name, form, "Отправить задание");
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String link = url.getText().toString().trim();
+            String checksum = sha.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
+            if (!link.matches("https://(?:download|[a-z]{2}\\.download)\\.nvidia\\.com/"
+                    + "XFree86/Linux-x86_64/[0-9.]+/NVIDIA-Linux-x86_64-[0-9.]+\\.run")) {
+                url.setError("Укажите официальную ссылку NVIDIA.");
+                return;
+            }
+            if (!checksum.matches("[0-9a-f]{64}")) {
+                sha.setError("Нужно 64 шестнадцатеричных символа.");
+                return;
+            }
+            try {
+                JSONObject payload = new JSONObject().put("url", link).put("sha256", checksum);
+                dialog.dismiss();
+                sendMaintenance(id, name, "nvidia-runfile", payload);
+            } catch (JSONException error) {
+                showError(error);
+            }
+        });
+    }
+
     private void sendMaintenance(String id, String name, String profile) {
         sendMaintenance(id, name, profile, new JSONObject());
     }
@@ -1309,7 +1359,10 @@ public class MainActivity extends Activity {
             try {
                 client.send(id, "maintenance", commandId, payload.put("profile", profile));
                 String key = (profile.startsWith("disk:") || "add-command".equals(profile)) ? "disk-command-" : "maintenance-";
-                preferences.edit().putString(key + id, commandId).apply();
+                SharedPreferences.Editor saved = preferences.edit().putString(key + id, commandId);
+                if ("nvidia-runfile".equals(profile)) saved.putString("nvidia-driver-" + id, commandId);
+                if ("miner-log".equals(profile)) saved.putString("miner-log-result-" + id, commandId);
+                saved.apply();
                 runOnUiThread(() -> {
                     if (isDestroyed() || isFinishing()) return;
                     setBusy(false);
@@ -1339,6 +1392,7 @@ public class MainActivity extends Activity {
                         case "accepted" -> "Команда принята";
                         case "queued" -> "Риг получил команду";
                         case "running" -> "Команда выполняется";
+                        case "reboot-required" -> "Установка завершена · требуется перезагрузка";
                         case "done" -> "Команда завершилась";
                         case "failed" -> "Ошибка выполнения";
                         default -> "Результат неизвестен";
@@ -1380,6 +1434,52 @@ public class MainActivity extends Activity {
                         readMaintenance(id, name, commandId))
                 .show();
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> copyText("Ответ рига", content));
+    }
+
+    private void showMinerLog(JSONObject rig, String id, String name) {
+        if (busy || disk == null) return;
+        LinearLayout form = editorForm();
+        String last = preferences.getString("miner-log-result-" + id, "");
+        EditText path = editorField(form, "/var/log/miner/pminer/pminer.log", 240);
+        path.setText(preferences.getString("miner-log-path-" + id, ""));
+        EditText filters = editorField(form, "Фильтр · тест:|выбрано|диагностика", 128);
+        EditText lines = editorField(form, "Последние строки (1–50)", 2);
+        lines.setInputType(InputType.TYPE_CLASS_NUMBER);
+        lines.setText("4");
+        AlertDialog dialog = editor("Логи майнера · " + name, form, "Запросить лог");
+        if (!last.isEmpty()) {
+            settingsButton(form, "Последний ответ").setOnClickListener(view -> {
+                dialog.dismiss();
+                readMaintenance(id, name, last);
+            });
+        }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(online(rig));
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String filename = path.getText().toString().trim();
+            if (!filename.startsWith("/var/log/miner/")) {
+                path.setError("Укажите путь внутри /var/log/miner.");
+                return;
+            }
+            int count;
+            try {
+                count = Integer.parseInt(lines.getText().toString());
+            } catch (NumberFormatException error) {
+                count = 0;
+            }
+            if (count < 1 || count > 50) {
+                lines.setError("Укажите число от 1 до 50.");
+                return;
+            }
+            try {
+                JSONObject payload = new JSONObject().put("path", filename)
+                        .put("filter", filters.getText().toString().trim()).put("lines", count);
+                preferences.edit().putString("miner-log-path-" + id, filename).apply();
+                dialog.dismiss();
+                sendMaintenance(id, name, "miner-log", payload);
+            } catch (JSONException error) {
+                showError(error);
+            }
+        });
     }
 
     private void showJournal(String id, String name) {

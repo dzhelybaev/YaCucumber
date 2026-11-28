@@ -20,8 +20,18 @@ import uuid
 
 ROOT = "app:/rigdisk-v1"
 STATE = pathlib.Path("/var/lib/rigdisk")
+MINER_LOG_ROOT = pathlib.Path("/var/log/miner")
 MINER_STATS = pathlib.Path("/run/rigdisk-miner/stats.json")
 API = "https://cloud-api.yandex.net/v1/disk/resources"
+NVIDIA_RUNFILE = re.compile(
+    r"https://(?:download|[a-z]{2}\.download)\.nvidia\.com/XFree86/Linux-x86_64/"
+    r"(?P<version>[0-9]{3}\.[0-9]{2}\.[0-9]{2})/NVIDIA-Linux-x86_64-(?P=version)\.run"
+)
+NVIDIA_DOWNLOAD_LIMIT = 2 * 1024**3
+NVIDIA_DPKG_DRIVER = re.compile(
+    r"(?:cuda-drivers|nvidia-(?:open|driver|kernel|dkms|smi|utils|modprobe|tesla|legacy)|"
+    r"libnvidia-|libcuda1|firmware-nvidia-gsp)"
+)
 ACTIONS = {
     "start": ["systemctl", "start", "rig-miner.service"],
     "stop": ["systemctl", "stop", "rig-miner.service"],
@@ -58,6 +68,10 @@ DISK_COMMANDS = {
     "free -h": ["/usr/bin/free", "-h"],
     "timedatectl status": ["/usr/bin/timedatectl", "status"],
     "nvidia-smi": ["/usr/bin/nvidia-smi"],
+    "nvtool --clocks": ["/usr/bin/nvidia-smi",
+                        "--query-gpu=index,name,pci.bus_id,pstate,clocks.current.graphics,"
+                        "clocks.current.sm,clocks.current.memory,clocks.current.video",
+                        "--format=csv"],
 }
 
 
@@ -682,6 +696,171 @@ def publish_poweroff(disk, rig, name, expires):
     maintenance_result(receipt, status, output)
 
 
+def nvidia_runfile_request(payload):
+    url, checksum = payload.get("url"), payload.get("sha256")
+    match = NVIDIA_RUNFILE.fullmatch(url) if isinstance(url, str) else None
+    if not match or not isinstance(checksum, str) or not UPDATE_DIGEST.fullmatch(checksum):
+        return None
+    return {"url": url, "sha256": checksum, "version": match["version"]}
+
+
+class NvidiaRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urlsplit(newurl)
+        if (target.scheme != "https" or not target.hostname
+                or not target.hostname.endswith(".nvidia.com") or target.username is not None
+                or target.port not in (None, 443)):
+            raise ValueError("Недопустимое перенаправление NVIDIA.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def nvidia_install_preflight():
+    devices = pathlib.Path("/sys/bus/pci/devices")
+    if platform.machine() != "x86_64" or not any(
+            system_text(device / "vendor") == "0x10de"
+            and system_text(device / "class").startswith("0x03")
+            for device in devices.glob("*")):
+        raise ValueError("Для установки нужен риг x86-64 с видеокартой NVIDIA.")
+    if pathlib.Path("/sys/module/nouveau").exists():
+        raise ValueError("Загружен nouveau. Подготовьте риг для установки NVIDIA.")
+    for secure_boot in pathlib.Path("/sys/firmware/efi/efivars").glob("SecureBoot-*"):
+        if secure_boot.read_bytes()[4:5] == b"\x01":
+            raise ValueError("Secure Boot включён. Для этого режима используйте настроенный пакетный драйвер.")
+    packages = subprocess.run(["dpkg-query", "-W", "-f=${db:Status-Status}\t${binary:Package}\n"],
+                              capture_output=True, text=True, timeout=10, check=True)
+    for line in packages.stdout.splitlines():
+        state, _, package = line.partition("\t")
+        if state in ("installed", "unpacked", "half-installed", "half-configured") and NVIDIA_DPKG_DRIVER.match(package):
+            raise ValueError("Обнаружен пакетный драйвер NVIDIA. Обновите его через APT.")
+    if not (pathlib.Path("/lib/modules") / platform.release() / "build" / "Makefile").is_file():
+        raise ValueError("Нужны заголовки запущенного ядра Linux.")
+    missing = [tool for tool in ("gcc", "make", "ld", "dkms") if not shutil.which(tool)]
+    if missing:
+        raise ValueError("Не установлены инструменты: " + ", ".join(missing))
+    for unit in ("display-manager.service", "rig-miner.service"):
+        result = subprocess.run(["systemctl", "is-active", unit],
+                                capture_output=True, text=True, timeout=5, check=False)
+        if result.stdout.strip() in ("active", "activating", "reloading", "deactivating"):
+            raise ValueError("Остановите " + unit + " перед установкой.")
+
+
+def linux_boot_id():
+    return system_text("/proc/sys/kernel/random/boot_id")
+
+
+def run_nvidia_install(path, request):
+    driver = request.get("driver")
+    expected = nvidia_runfile_request(driver) if isinstance(driver, dict) else None
+    if not expected:
+        raise ValueError("Укажите официальный URL NVIDIA и SHA-256 установщика.")
+    for sibling in path.parent.glob("*.json"):
+        if sibling != path and json.loads(sibling.read_text()).get("status") == "reboot-required":
+            raise ValueError("Сначала перезагрузите риг для проверки предыдущей установки.")
+    nvidia_install_preflight()
+    with tempfile.TemporaryDirectory(prefix="rigdisk-nvidia-", dir=STATE) as directory:
+        file = pathlib.Path(directory) / "nvidia.run"
+        digest = hashlib.sha256()
+        size = 0
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NvidiaRedirect())
+        with opener.open(expected["url"], timeout=25) as response, file.open("wb") as output:
+            for chunk in iter(lambda: response.read(1024**2), b""):
+                size += len(chunk)
+                if size > NVIDIA_DOWNLOAD_LIMIT:
+                    raise ValueError("Размер установщика превышает 2 ГиБ.")
+                digest.update(chunk)
+                output.write(chunk)
+        if digest.hexdigest() != expected["sha256"]:
+            raise ValueError("Контрольная сумма SHA-256 не совпала.")
+        nvidia_install_preflight()
+        with tempfile.TemporaryFile() as log:
+            install = subprocess.run(["/bin/sh", str(file), "--silent", "--dkms"],
+                                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                     timeout=900, check=False)
+            end = log.seek(0, os.SEEK_END)
+            log.seek(max(0, end - 6000))
+            output = redact_output(log.read().decode(errors="replace"),
+                                   system_text("/etc/rigdisk/token"))
+        if install.returncode:
+            maintenance_result(path, "failed", output or "Установщик завершился с ошибкой.", install.returncode)
+            return
+
+    result = json.loads(path.read_text())
+    result.update(status="reboot-required", at=int(time.time()), exit_code=0,
+                  boot_id=linux_boot_id(), version=expected["version"],
+                  output="Установлена версия " + expected["version"]
+                  + ". Перезагрузите риг и проверьте этот ответ повторно.")
+    atomic(path, json.dumps(result))
+
+
+def check_nvidia_after_reboot(path, result):
+    boot_id = linux_boot_id()
+    if not boot_id or boot_id == result.get("boot_id"):
+        return result
+    version = result["version"]
+    versions = system_command("nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader").splitlines()
+    if versions and all(line.strip() == version for line in versions):
+        maintenance_result(path, "done", "Драйвер NVIDIA " + version + " работает.", 0)
+    elif uptime() >= 120:
+        running = ", ".join(line for line in dict.fromkeys(versions) if re.fullmatch(r"[0-9.]{1,32}", line))
+        maintenance_result(path, "failed", "Версия " + version + " не подтверждена после перезагрузки. "
+                           + ("Загружена: " + running if running else "Проверьте nvidia-smi и журнал NVIDIA."))
+    return json.loads(path.read_text())
+
+
+def miner_log_request(payload):
+    path = payload.get("path")
+    filters = payload.get("filter", "")
+    lines = payload.get("lines")
+    if (not isinstance(path, str) or not path.startswith(str(MINER_LOG_ROOT) + "/")
+            or len(path) > 240 or not isinstance(filters, str) or len(filters) > 128
+            or any(ord(c) < 32 for c in filters) or type(lines) is not int or not 1 <= lines <= 50):
+        return None
+    parts = path[len(str(MINER_LOG_ROOT)) + 1:].split("/")
+    if not all(re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", part) for part in parts):
+        return None
+    if not re.search(r"\.(?:log|txt)(?:\.[0-9]+)?$", parts[-1]):
+        return None
+    return {"path": path, "filter": filters, "lines": lines}
+
+
+def read_miner_log(request):
+    parts = request["path"][len(str(MINER_LOG_ROOT)) + 1:].split("/")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+    parent = os.open(MINER_LOG_ROOT, flags)
+    try:
+        for part in parts[:-1]:
+            child = os.open(part, flags, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        descriptor = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    finally:
+        os.close(parent)
+    with os.fdopen(descriptor, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("Нужен обычный файл журнала.")
+        offset = max(0, info.st_size - 131072)
+        stream.seek(offset)
+        raw = stream.read(131072)
+    if b"\0" in raw:
+        raise ValueError("Журнал должен быть текстовым.")
+    lines = redact_output(raw.decode(errors="replace"), system_text("/etc/rigdisk/token")).splitlines()
+    if offset and lines:
+        lines = lines[1:]
+    result = ["Последние строки:"]
+    patterns = [term.strip() for term in request["filter"].split("|") if term.strip()]
+    if patterns:
+        matched = [line for line in lines if any(term in line for term in patterns)]
+        result = ["Совпадения в последних 128 КиБ:"] + [line[:300] for line in matched[-25:]]
+        if not matched:
+            result.append("Совпадений нет.")
+        result.extend(("", "Последние строки:"))
+    result.extend(line[:300] for line in lines[-request["lines"]:])
+    if not lines:
+        result.append("Журнал пуст.")
+    return "\n".join(result)
+
+
 def run_maintenance(command_id):
     if not re.fullmatch(r"[0-9a-f]{32}", command_id):
         raise ValueError("Invalid maintenance ID")
@@ -697,6 +876,25 @@ def run_maintenance(command_id):
             maintenance_result(path, "failed", "Другая команда обслуживания уже выполняется.")
             return
         maintenance_result(path, "running")
+        if profile == "miner-log":
+            log = request.get("log_request")
+            validated = miner_log_request(log) if isinstance(log, dict) else None
+            if not validated:
+                maintenance_result(path, "failed", "Укажите файл .log или .txt внутри /var/log/miner.")
+                return
+            try:
+                maintenance_result(path, "done", read_miner_log(validated), 0)
+            except (OSError, ValueError):
+                maintenance_result(path, "failed", "Не удалось прочитать текстовый журнал. Проверьте путь.")
+            return
+        if profile == "nvidia-runfile":
+            try:
+                run_nvidia_install(path, request)
+            except ValueError as error:
+                maintenance_result(path, "failed", str(error))
+            except (OSError, subprocess.SubprocessError) as error:
+                maintenance_result(path, "failed", "Ошибка загрузки или установки: " + type(error).__name__)
+            return
         if profile.startswith("agent-update:"):
             try:
                 success, message = update_agent(profile.split(":", 1)[1])
@@ -774,14 +972,16 @@ def publish_maintenance(disk, rig):
                 if result["status"] in ("queued", "running"):
                     maintenance_result(path, "uncertain", "Команда прервалась. Проверьте состояние рига.")
                     result = json.loads(path.read_text())
+        if result["status"] == "reboot-required":
+            result = check_nvidia_after_reboot(path, result)
         if result.get("published") != result["status"]:
             disk.write(f"{rig}/maintenance-results/{path.name}",
-                       {key: value for key, value in result.items() if key != "sheet"})
+                       {key: value for key, value in result.items() if key not in ("sheet", "driver", "boot_id", "log_request")})
             # Preserve worker updates that arrived during the upload.
             if result["status"] not in ("queued", "running"):
                 result["published"] = result["status"]
                 atomic(path, json.dumps(result))
-        if result.get("published") and result["at"] < time.time() - 86400:
+        if result.get("published") and result["status"] != "reboot-required" and result["at"] < time.time() - 86400:
             try:
                 disk.delete(f"{rig}/maintenance-results/{path.name}")
             except urllib.error.HTTPError as error:
@@ -790,11 +990,12 @@ def publish_maintenance(disk, rig):
             path.unlink()
 
 
-def queue_maintenance(path, profile):
+def queue_maintenance(path, profile, **details):
     path.parent.mkdir(mode=0o700, exist_ok=True)
     if path.exists():
         return
     receipt = {"id": path.stem, "profile": profile, "status": "queued", "at": int(time.time())}
+    receipt.update(details)
     atomic(path, json.dumps(receipt))
     try:
         launch = subprocess.run(["systemctl", "start", "--no-block",
@@ -829,6 +1030,14 @@ def command(disk, rig_id, folder, name):
             rig = f"{ROOT}/rigs/{rig_id}"
             if profile.startswith("disk:") and disk_commands().get(profile[5:]) == POWEROFF:
                 publish_poweroff(disk, rig, name, expires)
+                disk.delete(path)
+                return
+            if profile == "nvidia-runfile":
+                queue_maintenance(STATE / "maintenance" / name, profile, driver=nvidia_runfile_request(payload))
+                disk.delete(path)
+                return
+            if profile == "miner-log":
+                queue_maintenance(STATE / "maintenance" / name, profile, log_request=miner_log_request(payload))
                 disk.delete(path)
                 return
             if profile == "add-command":
@@ -909,6 +1118,8 @@ def main():
                 "maintenance_supported": MAINTENANCE_UNIT.is_file(),
                 "extended_flight_sheet_supported": True,
                 "ssh_service_supported": MAINTENANCE_UNIT.is_file(),
+                "nvidia_runfile_supported": MAINTENANCE_UNIT.is_file(),
+                "miner_log_supported": MAINTENANCE_UNIT.is_file(),
                 "disk_commands": sorted(disk_commands()) if MAINTENANCE_UNIT.is_file() else [],
                 "disk_command_targets": sorted(set(local_disk_commands()) | {"poweroff"})
                 if MAINTENANCE_UNIT.is_file() else [],
