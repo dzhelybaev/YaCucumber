@@ -24,6 +24,20 @@
   .content { flex:1; padding:12px 0; }
   .gpu-grid,.buttons { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
   .tile,.total,.detail { padding:10px; background:var(--tile); border:1px solid var(--border); border-radius:8px; }
+  .miner { margin:0 0 10px; }
+  .miner-meta { font-size:.82rem; color:var(--muted); }
+  .rate { margin:.2rem 0 .45rem; font-size:1.75rem; font-weight:700; letter-spacing:-.035em; }
+  .shares { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px; font-size:.75rem; color:var(--muted); }
+  .shares strong { display:block; color:var(--text); font-size:1rem; }
+  .graph { margin-top:10px; border-top:1px solid var(--border); padding-top:8px; }
+  .graph h2 { font-size:.88rem; margin:0; }
+  .graph canvas { width:100%; height:100px; display:block; }
+  .chart-meta { display:flex; justify-content:space-between; gap:6px; color:var(--muted); font-size:.72rem; }
+  .system { margin-top:10px; }
+  .system dl { margin:0; }
+  .system dl div { display:grid; grid-template-columns:minmax(72px,1fr) 2fr; gap:8px; padding:6px 0; border-top:1px solid var(--border); font-size:.82rem; }
+  .system dt { color:var(--muted); }
+  .system dd { margin:0; overflow-wrap:anywhere; }
   .tile { min-width:0; text-align:start; }
   .tile strong,.tile span { display:block; }
   .tile span,.total span:last-child,.muted { color:var(--muted); }
@@ -55,6 +69,21 @@
     <header class="header"><h1 id="rig-name">cucumber01</h1><span class="badge" aria-live="polite">На связи</span></header>
     <div class="content">
       <section id="cards" role="tabpanel" aria-labelledby="tab-cards">
+        <article class="detail miner" aria-labelledby="mining-heading">
+          <div class="header"><h2 id="mining-heading">Майнер</h2><span class="miner-meta">Работает 2 ч 16 мин</span></div>
+          <div class="miner-meta">PROX · Демонстрация</div>
+          <div class="rate">186,4 MH/s</div>
+          <div class="shares">
+            <div><strong>1 513</strong>Принято</div>
+            <div><strong>39</strong>Отклонено</div>
+            <div><strong>97,49%</strong>Доля принятых</div>
+          </div>
+          <div class="graph">
+            <h2>История хешрейта</h2>
+            <canvas id="hashrate" role="img" aria-label="Демонстрационный график хешрейта от 162 до 190 MH/s за последние 30 минут"></canvas>
+            <div class="chart-meta"><span>30 мин назад</span><span>Сейчас</span></div>
+          </div>
+        </article>
         <div class="gpu-grid" aria-label="Видеокарты">
           <button type="button" class="tile" data-gpu="RTX 5060" aria-label="Тюнинг · RTX 5060"><strong>RTX 5060</strong><span>58 °C · 113 Вт</span></button>
           <button type="button" class="tile" data-gpu="RTX 4060" aria-label="Тюнинг · RTX 4060"><strong>RTX 4060</strong><span>53 °C · 84 Вт</span></button>
@@ -62,13 +91,26 @@
           <button type="button" class="tile" data-gpu="RX 6700 XT" aria-label="Тюнинг · RX 6700 XT"><strong>RX 6700 XT</strong><span>62 °C · 107 Вт</span></button>
         </div>
         <div class="total"><span>Потребление</span><span>421 Вт</span></div>
+        <div class="detail system">
+          <h2>Система</h2>
+          <dl>
+            <div><dt>Нагрузка</dt><dd>0,54 / 0,51 / 0,52</dd></div>
+            <div><dt>Процессор</dt><dd>AMD Ryzen 5 5600 · 42 °C</dd></div>
+            <div><dt>ОЗУ</dt><dd>5,8 из 8,0 ГиБ доступно</dd></div>
+            <div><dt>Плата</dt><dd>ASUS PRIME B450-PLUS · BIOS 4604</dd></div>
+            <div><dt>Системный диск</dt><dd>SSD 120 ГБ · свободно 94,6 ГиБ</dd></div>
+            <div><dt>ОС и ядро</dt><dd>Debian 13 · Linux 6.12</dd></div>
+            <div><dt>Драйверы</dt><dd>NVIDIA 580 · amdgpu</dd></div>
+            <div><dt>Локальный IP</dt><dd>192.168.0.114</dd></div>
+          </dl>
+        </div>
       </section>
       <section id="sheets" role="tabpanel" aria-labelledby="tab-sheets" hidden>
         <div class="detail"><h2>Полётные листы</h2><p>Рабочий лист не выбран.</p></div>
         <button type="button" data-dialog="sheet">Новый полётный лист</button>
       </section>
       <section id="actions" role="tabpanel" aria-labelledby="tab-actions" hidden>
-        <div class="detail"><p>Состояние майнера · остановлен</p><p class="muted">Время работы · 17 мин</p></div>
+        <div class="detail"><p>Состояние майнера · работает</p><p class="muted">Время работы · 17 мин</p></div>
         <div class="actions">
           <div class="buttons">
             <button type="button" data-dialog="demo">Старт</button><button type="button" data-dialog="demo">Стоп</button>
@@ -98,6 +140,40 @@
   <div class="copy-status" aria-live="polite" id="copy-status" hidden></div>
 </dialog>
 <script>
+  const chart = document.getElementById('hashrate');
+  const rates = [162, 175, 170, 181, 177, 184, 182, 180, 185, 187, 182, 186, 188, 190, 184, 186.4];
+  function drawChart() {
+    const width = chart.clientWidth;
+    const height = chart.clientHeight;
+    if (!width || !height) return;
+    const ratio = window.devicePixelRatio || 1;
+    chart.width = width * ratio;
+    chart.height = height * ratio;
+    const context = chart.getContext('2d');
+    if (!context) return;
+    context.scale(ratio, ratio);
+    context.strokeStyle = '#34483c';
+    for (const line of [12, 40, 68, 96]) {
+      context.beginPath();
+      context.moveTo(0, line);
+      context.lineTo(width, line);
+      context.stroke();
+    }
+    const points = rates.map((value, index) => [2 + index * (width - 4) / (rates.length - 1),
+      96 - (value - 150) * 2]);
+    context.beginPath();
+    points.forEach(([x, y], index) => index ? context.lineTo(x, y) : context.moveTo(x, y));
+    context.strokeStyle = '#b8ec9a';
+    context.lineWidth = 2;
+    context.stroke();
+    context.lineTo(points.at(-1)[0], 96);
+    context.lineTo(2, 96);
+    context.closePath();
+    context.fillStyle = '#b8ec9a26';
+    context.fill();
+  }
+  new ResizeObserver(drawChart).observe(chart);
+
   const tabs = [...document.querySelectorAll('[role=tab]')];
   function selectTab(selected) {
     for (const tab of tabs) {
@@ -106,6 +182,7 @@
       tab.tabIndex = active ? 0 : -1;
       document.getElementById(tab.getAttribute('aria-controls')).hidden = !active;
     }
+    if (selected.id === 'tab-cards') drawChart();
   }
   for (const tab of tabs) {
     tab.addEventListener('click', () => selectTab(tab));

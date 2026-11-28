@@ -2,7 +2,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <application android:label="YaCucumber" android:icon="@mipmap/ic_launcher" android:allowBackup="false"
         android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.Light.NoActionBar">
-        <activity android:name=".SshActivity" android:exported="false" />
+        <activity android:name=".SshActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

@@ -438,6 +438,7 @@ public class MainActivity extends Activity {
             default -> {
                 showMinerStats(rig);
                 showGpuGrid(rig, id);
+                showSystem(rig);
             }
         }
     }
@@ -531,10 +532,93 @@ public class MainActivity extends Activity {
         summary.setPadding(dp(8), dp(6), dp(8), dp(6));
         summary.setBackground(panelSurface(darkTheme ? 0xFF1B2B21 : 0xFFEAF4E9, 8));
         String name = sheet == null ? "Майнер" : sheet.optString("miner", "Майнер");
-        summary.addView(label(name + (running ? " · Служба запущена" : " · Служба не запущена"), 14));
+        String state = running ? "Служба запущена" : "Служба не запущена";
+        summary.addView(label(name + (online(rig) ? " · " : " · Последний статус: ") + state, 14));
+        JSONObject stats = online(rig) ? rig.optJSONObject("miner_stats") : null;
+        if (stats != null && System.currentTimeMillis() / 1000 - stats.optLong("sampled_at") <= 60) {
+            String algorithm = sheet == null ? "" : sheet.optString("algorithm");
+            String version = stats.optString("version", "");
+            if (!version.isEmpty()) summary.addView(label("Версия майнера · " + version, 13));
+            summary.addView(label(algorithm + " · " + formatHashrate(stats.optDouble("hashrate_hs")), 20));
+            long accepted = stats.optLong("accepted", -1);
+            long rejected = stats.optLong("rejected", -1);
+            long stale = stats.optLong("stale", -1);
+            java.util.ArrayList<String> shares = new java.util.ArrayList<>();
+            if (accepted >= 0) shares.add("Принято " + accepted);
+            if (rejected >= 0) shares.add("Отклонено " + rejected);
+            if (stale >= 0) shares.add("Просрочено " + stale);
+            if (accepted >= 0 && rejected >= 0 && accepted + rejected > 0) {
+                shares.add(String.format(java.util.Locale.getDefault(), "%.1f%% принято",
+                        100.0 * accepted / (accepted + rejected)));
+            }
+            if (!shares.isEmpty()) summary.addView(label(String.join(" · ", shares), 13));
+            long uptime = stats.optLong("uptime_seconds", -1);
+            if (uptime >= 0) summary.addView(label("Майнер работает · "
+                    + uptime / 3600 + " ч " + (uptime / 60 % 60) + " мин", 13));
+        } else if (running && online(rig)) {
+            summary.addView(label("Свежий хешрейт недоступен.", 13));
+        }
+        JSONArray history = rig.optJSONArray("hashrate_history");
+        if (history != null && history.length() > 0) {
+            summary.addView(label("История хешрейта", 13));
+            summary.addView(hashrateChart(history), new LinearLayout.LayoutParams(-1, dp(76)));
+        }
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.topMargin = dp(8);
         cards.addView(summary, params);
+    }
+
+    private String formatHashrate(double rate) {
+        if (!Double.isFinite(rate)) return "— H/s";
+        String[] units = {"H/s", "kH/s", "MH/s", "GH/s", "TH/s", "PH/s"};
+        int unit = 0;
+        while (rate >= 1000 && unit < units.length - 1) {
+            rate /= 1000;
+            unit++;
+        }
+        return String.format(java.util.Locale.getDefault(), "%.2f %s", rate, units[unit]);
+    }
+
+    private android.view.View hashrateChart(JSONArray history) {
+        android.view.View graph = new android.view.View(this) {
+            private final android.graphics.Paint paint =
+                    new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+            @Override
+            protected void onDraw(android.graphics.Canvas canvas) {
+                super.onDraw(canvas);
+                double peak = 1;
+                long first = Long.MAX_VALUE;
+                long last = 0;
+                for (int i = 0; i < history.length(); i++) {
+                    JSONArray point = history.optJSONArray(i);
+                    if (point == null || !Double.isFinite(point.optDouble(1))) continue;
+                    peak = Math.max(peak, point.optDouble(1));
+                    first = Math.min(first, point.optLong(0));
+                    last = Math.max(last, point.optLong(0));
+                }
+                if (last == 0) return;
+                long range = Math.max(15, last - first);
+                paint.setStrokeWidth(dp(2));
+                paint.setColor(darkTheme ? 0xFFB8EC9A : 0xFF336F32);
+                long previous = 0;
+                float lastX = 0, lastY = 0;
+                for (int i = 0; i < history.length(); i++) {
+                    JSONArray point = history.optJSONArray(i);
+                    if (point == null || !Double.isFinite(point.optDouble(1))) continue;
+                    long at = point.optLong(0);
+                    float x = dp(3) + (getWidth() - dp(6)) * (float) (at - first) / range;
+                    float y = dp(4) + (getHeight() - dp(8)) * (float) (1 - point.optDouble(1) / peak);
+                    if (previous > 0 && at - previous <= 60) canvas.drawLine(lastX, lastY, x, y, paint);
+                    else canvas.drawCircle(x, y, dp(2), paint);
+                    previous = at;
+                    lastX = x;
+                    lastY = y;
+                }
+            }
+        };
+        graph.setContentDescription("График истории хешрейта");
+        return graph;
     }
 
     private void showGpuGrid(JSONObject rig, String id) {
@@ -545,6 +629,12 @@ public class MainActivity extends Activity {
             return;
         }
 
+        if (!online(rig)) {
+            long seen = rig.optLong("seen");
+            String updated = seen > 0 ? " · " + java.text.DateFormat.getDateTimeInstance()
+                    .format(new java.util.Date(seen * 1000)) : "";
+            cards.addView(label("Последние показания" + updated, 13));
+        }
         int gap = dp(8);
         double combinedPower = 0;
         int measuredCards = 0;
@@ -614,6 +704,110 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void showSystem(JSONObject rig) {
+        JSONObject system = rig.optJSONObject("system");
+        if (system == null) return;
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(10), dp(8), dp(10), dp(8));
+        panel.setBackground(panelSurface(darkTheme ? 0xFF1B2B21 : 0xFFEAF4E9, 8));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(10);
+        cards.addView(panel, params);
+        TextView heading = label(online(rig) ? "Система" : "Система · последние данные", 17);
+        heading.setTypeface(null, android.graphics.Typeface.BOLD);
+        panel.addView(heading);
+
+        JSONArray averages = system.optJSONArray("load");
+        if (averages != null && averages.length() >= 3) {
+            systemLine(panel, "Нагрузка за 1 / 5 / 15 мин",
+                    String.format(java.util.Locale.getDefault(), "%.2f / %.2f / %.2f",
+                            averages.optDouble(0), averages.optDouble(1), averages.optDouble(2)));
+        }
+        double temperature = system.optDouble("cpu_temp_c");
+        if (Double.isFinite(temperature)) {
+            systemLine(panel, "Температура CPU", String.format(java.util.Locale.getDefault(),
+                    "%.0f °C", temperature));
+        }
+        systemLine(panel, "Доступно ОЗУ", storageValue(system, "memory_available", "memory_total"));
+        JSONObject storage = system.optJSONObject("storage");
+        if (storage != null) {
+            systemLine(panel, "Свободно на системном разделе", storageValue(storage, "free", "total"));
+            systemLine(panel, "Системный раздел", storage.optString("source", ""));
+            JSONArray drives = storage.optJSONArray("disks");
+            if (drives != null) {
+                for (int i = 0; i < drives.length(); i++) {
+                    JSONObject drive = drives.optJSONObject(i);
+                    if (drive == null) continue;
+                    String description = drive.optString("model", "").trim();
+                    if (description.isEmpty()) description = drive.optString("device", "");
+                    long size = drive.optLong("size", -1);
+                    if (size >= 0) description += " · " + gibibytes(size);
+                    String transport = drive.optString("transport", "");
+                    if (!transport.isEmpty() && !drive.isNull("transport")) description += " · " + transport;
+                    systemLine(panel, "Накопитель", description);
+                }
+            }
+        }
+        String cpu = system.optString("cpu", "");
+        int threads = system.optInt("cpu_threads");
+        if (threads > 0) cpu += (cpu.isEmpty() ? "" : " · ") + threads + " лог. CPU";
+        systemLine(panel, "Процессор", cpu);
+        systemLine(panel, "Материнская плата",
+                (system.optString("board_vendor") + " " + system.optString("board_model")).trim());
+        systemLine(panel, "BIOS",
+                (system.optString("bios_version") + " " + system.optString("bios_date")).trim());
+        systemLine(panel, "ОС", (system.optString("os") + " " + system.optString("arch")).trim());
+        String kernel = system.optString("kernel", "");
+        systemLine(panel, "Ядро", kernel);
+        JSONObject drivers = system.optJSONObject("gpu_drivers");
+        if (drivers != null) {
+            for (var names = drivers.keys(); names.hasNext();) {
+                String driver = names.next();
+                String version = drivers.isNull(driver) ? "" : drivers.optString(driver);
+                String information = version.isEmpty() ? " · версия модуля недоступна" : " · " + version;
+                systemLine(panel, "Драйвер GPU", driver + information);
+            }
+        }
+        JSONObject graphics = system.optJSONObject("graphics_packages");
+        if (graphics != null) {
+            for (var names = graphics.keys(); names.hasNext();) {
+                String packageName = names.next();
+                systemLine(panel, packageName, graphics.optString(packageName));
+            }
+        }
+        JSONArray network = system.optJSONArray("network");
+        if (network != null) {
+            for (int i = 0; i < network.length(); i++) {
+                JSONObject iface = network.optJSONObject(i);
+                if (iface == null) continue;
+                JSONArray ips = iface.optJSONArray("ips");
+                if (ips == null) continue;
+                java.util.ArrayList<String> addresses = new java.util.ArrayList<>();
+                for (int j = 0; j < ips.length(); j++) addresses.add(ips.optString(j));
+                systemLine(panel, "IP · " + iface.optString("name"), String.join(" · ", addresses));
+                if (!iface.isNull("mac")) systemLine(panel, "MAC", iface.optString("mac"));
+            }
+        }
+    }
+
+    private void systemLine(LinearLayout panel, String name, String value) {
+        if (value.trim().isEmpty()) return;
+        TextView line = label(name + " · " + value, 13);
+        line.setPadding(0, dp(4), 0, 0);
+        panel.addView(line);
+    }
+
+    private String storageValue(JSONObject data, String freeKey, String totalKey) {
+        long free = data.optLong(freeKey, -1), total = data.optLong(totalKey, -1);
+        if (free < 0) return "";
+        return total < 0 ? gibibytes(free) : gibibytes(free) + " из " + gibibytes(total);
+    }
+
+    private String gibibytes(long bytes) {
+        return String.format(java.util.Locale.getDefault(), "%.1f ГиБ", bytes / 1073741824.0);
+    }
+
     private double gpuNumber(String[] fields, int index) {
         if (index >= fields.length) return Double.NaN;
         try {
@@ -627,11 +821,14 @@ public class MainActivity extends Activity {
         JSONObject current = rig.optJSONObject("flight_sheet");
         cards.addView(label(current == null ? "Риг ещё не получил полётный лист."
                 : "Сохранён на риге · " + current.optString("name"), 16));
-        Button create = settingsButton(cards, "Создать полётный лист");
-        create.setEnabled(online(rig) && rig.optBoolean("flight_sheet_supported"));
+        boolean hasDraft = preferences.contains("sheet-" + id);
+        if (hasDraft) cards.addView(label("Черновик сохранён на телефоне.", 14));
+        Button create = settingsButton(cards, hasDraft ? "Открыть черновик" : "Создать полётный лист");
         create.setOnClickListener(view -> editFlightSheet(rig, id));
-        if (!rig.optBoolean("flight_sheet_supported")) {
-            cards.addView(label("Для применения полётного листа обновите агент рига.", 14));
+        if (!online(rig)) {
+            cards.addView(label("Когда риг выйдет на связь, обновите статус и отправьте черновик.", 14));
+        } else if (!rig.optBoolean("flight_sheet_supported")) {
+            cards.addView(label("Для отправки полётного листа обновите агент рига.", 14));
         }
         settingsButton(cards, "Кошельки").setOnClickListener(view -> editWallet(id, null));
     }
@@ -708,15 +905,15 @@ public class MainActivity extends Activity {
     private void editFlightSheet(JSONObject rig, String id) {
         LinearLayout form = editorForm();
         boolean advanced = rig.optBoolean("extended_flight_sheet_supported");
+        boolean canSend = online(rig) && disk != null && rig.optBoolean("flight_sheet_supported");
         String[] keys = {"name", "miner", "algorithm", "wallet", "worker", "pool",
                 "install_url", "wallet_template", "password", "extra"};
         String[] labels = {"Название полётного листа", "Имя майнера", "Хеш-алгоритм",
                 "Публичный адрес / логин пула", "Имя воркера", "Адреса пулов",
                 "Установочный URL", "Шаблон кошелька и воркера", "Пароль пула",
                 "Дополнительные параметры"};
-        int[] limits = {80, 40, 48, 256, 80, advanced ? 1024 : 256, 1024, 256, 256, 256};
-        int[] order = advanced ? new int[]{0, 1, 6, 2, 3, 4, 7, 5, 8, 9}
-                : new int[]{0, 1, 2, 3, 4, 5};
+        int[] limits = {80, 40, 48, 256, 80, 1024, 1024, 256, 256, 256};
+        int[] order = {0, 1, 6, 2, 3, 4, 7, 5, 8, 9};
 
         JSONObject draft;
         try {
@@ -728,7 +925,7 @@ public class MainActivity extends Activity {
         for (int i : order) {
             form.addView(label(labels[i], 14));
             fields[i] = editorField(form, labels[i], limits[i]);
-            if (i == 5 && advanced) {
+            if (i == 5) {
                 fields[i].setSingleLine(false);
                 fields[i].setMinLines(2);
                 fields[i].setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -742,39 +939,64 @@ public class MainActivity extends Activity {
             if (i == 3) settingsButton(form, "Выбрать кошелёк")
                     .setOnClickListener(view -> editWallet(id, fields[3]));
         }
-        if (advanced) {
-            form.addView(label("Ссылка и параметры сохраняются в листе для службы майнера на риге.", 14));
-        }
-        AlertDialog editorDialog = editor("Создать полётный лист", form, "Отправить на риг");
-        editorDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            if (busy) return;
+        form.addView(label("Пароль пула вводится при отправке и не сохраняется в черновике.", 14));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(form);
+        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("Полётный лист")
+                .setView(scroll).setNegativeButton("Отмена", null)
+                .setPositiveButton(canSend ? "Отправить на риг" : "Сохранить черновик", null);
+        if (canSend) builder.setNeutralButton("Сохранить черновик", null);
+        AlertDialog editorDialog = builder.show();
+        android.view.View.OnClickListener save = view -> {
+            boolean sending = canSend && view == editorDialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            if (sending && (busy || !online(rig))) {
+                fields[0].setError("Обновите статус рига перед отправкой.");
+                return;
+            }
             JSONObject sheet = new JSONObject();
             try {
                 for (int i : order) {
                     String value = fields[i].getText().toString().trim();
-                    if (value.isEmpty() && i < 6 && i != 4) {
+                    if (sending && value.isEmpty() && i < 6 && i != 4) {
                         fields[i].setError("Заполните поле");
                         return;
                     }
                     sheet.put(keys[i], value);
                 }
-                if (!sheet.optString("miner").matches("[A-Za-z0-9_.-]+")) {
+                if (sending && !sheet.optString("miner").matches("[A-Za-z0-9_.-]+")) {
                     fields[1].setError("Допустимы латиница, цифры, точка, дефис и подчёркивание");
                     return;
                 }
-                if (!sheet.optString("algorithm").matches("[A-Za-z0-9_./-]+")) {
+                if (sending && !sheet.optString("algorithm").matches("[A-Za-z0-9_./-]+")) {
                     fields[2].setError("Проверьте имя алгоритма");
                     return;
                 }
                 JSONObject saved = new JSONObject(sheet.toString());
                 saved.remove("password");
                 preferences.edit().putString("sheet-" + id, saved.toString()).apply();
+                if (sending && !advanced) {
+                    for (int i = 6; i < keys.length; i++) {
+                        if (!sheet.optString(keys[i]).isEmpty()) {
+                            fields[i].setError("Обновите агент для отправки дополнительных полей.");
+                            return;
+                        }
+                        sheet.remove(keys[i]);
+                    }
+                    String pools = sheet.optString("pool");
+                    if (pools.length() > 256 || pools.contains("\n") || pools.contains("\r")) {
+                        fields[5].setError("Обновите агент для отправки нескольких пулов.");
+                        return;
+                    }
+                }
                 editorDialog.dismiss();
-                send(id, "flight-sheet", sheet);
+                if (sending) send(id, "flight-sheet", sheet);
+                else renderRigs();
             } catch (JSONException error) {
                 showError(error);
             }
-        });
+        };
+        editorDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(save);
+        if (canSend) editorDialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(save);
     }
 
     private JSONObject tuningEntry(JSONObject rig, String field, String gpuId) {
@@ -1219,7 +1441,7 @@ public class MainActivity extends Activity {
     }
 
     private void send(String id, String action, JSONObject payload) {
-        if (busy) return;
+        if (busy || disk == null) return;
         setBusy(true);
         String commandId = UUID.randomUUID().toString().replace("-", "");
         Disk client = disk;

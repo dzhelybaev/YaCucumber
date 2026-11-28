@@ -261,5 +261,24 @@ class ExtendedFlightSheetTest(unittest.TestCase):
             run.assert_not_called()
 
 
+class MinerTelemetryTest(unittest.TestCase):
+    def test_only_fresh_matching_samples_are_published_and_history_survives_stop(self):
+        sheet = {"name": "Main", "miner": "custom", "algorithm": "test"}
+        with tempfile.TemporaryDirectory() as directory:
+            state = pathlib.Path(directory)
+            source = state / "stats.json"
+            source.write_text(json.dumps({**sheet, "sampled_at": 1000, "hashrate_hs": 1200,
+                                          "accepted": 5, "password": "private-value"}))
+            with patch.object(rigdisk, "STATE", state), patch.object(rigdisk, "MINER_STATS", source):
+                stats, history = rigdisk.miner_telemetry(sheet, True, 1000)
+                self.assertEqual(stats, {"sampled_at": 1000, "hashrate_hs": 1200, "accepted": 5})
+                self.assertEqual(history, [[1000, 1200]])
+                self.assertEqual(rigdisk.miner_telemetry(sheet, True, 1010), (stats, history))
+                self.assertEqual(rigdisk.miner_telemetry(sheet, True, 1061), (None, history))
+                self.assertEqual(rigdisk.miner_telemetry(sheet, False, 1020), (None, history))
+                self.assertEqual(rigdisk.miner_telemetry({**sheet, "algorithm": "other"}, True, 1010),
+                                 (None, []))
+
+
 if __name__ == "__main__":
     unittest.main()

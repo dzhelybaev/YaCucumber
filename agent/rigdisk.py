@@ -4,6 +4,8 @@ import json
 import math
 import os
 import pathlib
+import platform
+import shutil
 import re
 import socket
 import stat
@@ -18,6 +20,7 @@ import uuid
 
 ROOT = "app:/rigdisk-v1"
 STATE = pathlib.Path("/var/lib/rigdisk")
+MINER_STATS = pathlib.Path("/run/rigdisk-miner/stats.json")
 API = "https://cloud-api.yandex.net/v1/disk/resources"
 ACTIONS = {
     "start": ["systemctl", "start", "rig-miner.service"],
@@ -206,6 +209,116 @@ def miner_status():
         capture_output=True, text=True, timeout=5,
     )
     return result.stdout.strip() or "unknown"
+
+
+def system_text(path):
+    try:
+        return pathlib.Path(path).read_text(errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def system_command(*args):
+    try:
+        result = subprocess.run(args, capture_output=True, text=True, timeout=3, check=False)
+        return result.stdout.strip() if result.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def root_disk():
+    source = system_command("findmnt", "-n", "-o", "SOURCE", "--target", "/").split("[", 1)[0]
+    disks = []
+    if source.startswith("/dev/"):
+        raw = system_command("lsblk", "--json", "--inverse", "--bytes", "--paths",
+                             "--output", "NAME,TYPE,MODEL,SIZE,TRAN", "--", source)
+        try:
+            entries = list(json.loads(raw)["blockdevices"])
+        except (ValueError, KeyError, TypeError):
+            entries = []
+        while entries and len(disks) < 8:
+            item = entries.pop()
+            if item["type"] == "disk":
+                disk = {"device": item["name"], "model": (item.get("model") or "").strip(),
+                        "size": item.get("size"), "transport": item.get("tran")}
+                if disk not in disks:
+                    disks.append(disk)
+            entries.extend(item.get("children", []))
+    usage = shutil.disk_usage("/")
+    return {"source": source, "free": usage.free, "total": usage.total, "disks": disks}
+
+
+def system_status():
+    dmi = pathlib.Path("/sys/class/dmi/id")
+    cpu_info = system_text("/proc/cpuinfo")
+    match = re.search(r"^model name\s*:\s*(.+)$", cpu_info, re.MULTILINE)
+    memory = {}
+    for line in system_text("/proc/meminfo").splitlines():
+        key, _, value = line.partition(":")
+        if key in ("MemTotal", "MemAvailable"):
+            try:
+                memory[key] = int(value.split()[0]) * 1024
+            except (IndexError, ValueError):
+                continue
+
+    cpu_temps = []
+    for sensor in pathlib.Path("/sys/class/hwmon").glob("hwmon*"):
+        if system_text(sensor / "name") not in {"coretemp", "k10temp", "zenpower", "cpu_thermal"}:
+            continue
+        for entry in sensor.glob("temp*_input"):
+            try:
+                value = int(system_text(entry)) / 1000
+                if -40 <= value <= 150:
+                    cpu_temps.append(value)
+            except ValueError:
+                continue
+
+    drivers = {}
+    for device in pathlib.Path("/sys/bus/pci/devices").glob("*"):
+        if not system_text(device / "class").startswith("0x03"):
+            continue
+        try:
+            driver = (device / "driver").readlink().name
+        except OSError:
+            continue
+        version = system_text(pathlib.Path("/sys/module") / driver / "version")
+        drivers[driver] = version or None
+
+    graphics_packages = {}
+    if "amdgpu" in drivers or "radeon" in drivers:
+        for package in ("mesa-vulkan-drivers", "mesa-opencl-icd"):
+            installed = system_command("dpkg-query", "-W", "-f=${Status}\t${Version}", package)
+            status, _, version = installed.partition("\t")
+            if status == "install ok installed" and version:
+                graphics_packages[package] = version
+
+    addresses = []
+    try:
+        interfaces = json.loads(system_command("ip", "-j", "address", "show", "up", "scope", "global"))
+        for entry in interfaces:
+            ips = [item["local"] for item in entry.get("addr_info", [])
+                   if item.get("scope") == "global" and "local" in item]
+            if ips:
+                addresses.append({"name": entry.get("ifname"), "ips": ips[:8],
+                                  "mac": entry.get("address")})
+    except (ValueError, TypeError):
+        pass
+    try:
+        os_name = platform.freedesktop_os_release().get("PRETTY_NAME", platform.system())
+    except OSError:
+        os_name = platform.system()
+    return {
+        "os": os_name, "kernel": platform.release(), "arch": platform.machine(),
+        "cpu": match[1].strip() if match else platform.processor(),
+        "cpu_threads": os.cpu_count(), "cpu_temp_c": max(cpu_temps, default=None),
+        "load": os.getloadavg(), "memory_total": memory.get("MemTotal"),
+        "memory_available": memory.get("MemAvailable"), "storage": root_disk(),
+        "board_vendor": system_text(dmi / "board_vendor"),
+        "board_model": system_text(dmi / "board_name"),
+        "bios_version": system_text(dmi / "bios_version"),
+        "bios_date": system_text(dmi / "bios_date"),
+        "gpu_drivers": drivers, "graphics_packages": graphics_packages, "network": addresses[:12],
+    }
 
 
 def service_journal(token):
@@ -437,6 +550,50 @@ def apply_flight_sheet(sheet):
         return False
     atomic(STATE / "flight-sheet.conf", json.dumps(sheet, ensure_ascii=False))
     return True
+
+
+def miner_telemetry(sheet, running, now):
+    if not sheet:
+        return None, []
+    identity = [sheet["name"], sheet["miner"], sheet["algorithm"]]
+    stats = None
+    if running:
+        try:
+            fd = os.open(MINER_STATS, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            with os.fdopen(fd, "rb") as stream:
+                raw = stream.read(8193) if stat.S_ISREG(os.fstat(stream.fileno()).st_mode) else b""
+            data = json.loads(raw) if len(raw) <= 8192 else {}
+            sampled = data["sampled_at"]
+            rate = data["hashrate_hs"]
+            if (data["miner"] == sheet["miner"] and data["algorithm"] == sheet["algorithm"]
+                    and type(sampled) is int and now - 60 <= sampled <= now + 5
+                    and type(rate) in (int, float) and 0 <= rate <= 1e24):
+                stats = {"sampled_at": sampled, "hashrate_hs": rate}
+                for key in ("accepted", "rejected", "stale", "uptime_seconds"):
+                    value = data.get(key)
+                    if type(value) is int and 0 <= value <= 2**53 - 1:
+                        stats[key] = value
+                version = data.get("version")
+                if isinstance(version, str) and re.fullmatch(r"[A-Za-z0-9_. +()-]{1,64}", version):
+                    stats["version"] = version
+        except (OSError, KeyError, TypeError, ValueError):
+            pass
+
+    path = STATE / "hashrate-history.json"
+    points = []
+    try:
+        saved = json.loads(path.read_text())
+        if saved["sheet"] == identity:
+            points = [point for point in saved["points"][-120:] if now - 3600 <= point[0] <= now + 5]
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        pass
+    if stats and (not points or points[-1][0] < stats["sampled_at"]):
+        points = (points + [[stats["sampled_at"], stats["hashrate_hs"]]])[-120:]
+        try:
+            atomic(path, json.dumps({"sheet": identity, "points": points}))
+        except OSError:
+            pass
+    return stats, points
 
 
 def active_flight_sheet():
@@ -741,10 +898,13 @@ def main():
             gpu, gpu_ids = gpu_status()
             miner = miner_status()
             flight_sheet = active_flight_sheet()
+            stats, history = miner_telemetry(flight_sheet, miner == "active", int(time.time()))
             disk.write(rig + "/status.json", {
                 "id": rig_id, "name": socket.gethostname(), "seen": int(time.time()),
                 "uptime": uptime(), "miner": miner, "gpu": gpu, "gpu_ids": gpu_ids,
+                "miner_stats": stats, "hashrate_history": history,
                 "journal": service_journal(token),
+                "system": system_status(),
                 "flight_sheet_supported": True, "flight_sheet": flight_sheet,
                 "maintenance_supported": MAINTENANCE_UNIT.is_file(),
                 "extended_flight_sheet_supported": True,
