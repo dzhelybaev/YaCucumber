@@ -439,9 +439,11 @@ public class MainActivity extends Activity {
         cards.addView(second);
         settingsButton(cards, "Обслуживание").setOnClickListener(view ->
                 showMaintenance(id, name, online(rig), rig.optBoolean("maintenance_supported"),
-                        rig.optBoolean("ssh_service_supported")));
+                        rig.optBoolean("ssh_service_supported"), rig.optString("agent_digest"),
+                        rig.optBoolean("agent_update_supported")));
         settingsButton(cards, "Команда через Яндекс Диск").setOnClickListener(view ->
-                showDiskCommand(id, name, rig.optJSONArray("disk_commands")));
+                showDiskCommand(id, name, rig.optJSONArray("disk_commands"),
+                        rig.optJSONArray("disk_command_targets")));
         settingsButton(cards, "SSH · Выполнить команду").setOnClickListener(view ->
                 startActivity(new android.content.Intent(this, SshActivity.class)
                         .putExtra("rig", id).putExtra("name", name).putExtra("dark", darkTheme)));
@@ -785,7 +787,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Отмена", null).setPositiveButton(action, null).show();
     }
 
-    private void showDiskCommand(String id, String name, JSONArray available) {
+    private void showDiskCommand(String id, String name, JSONArray available, JSONArray targets) {
         if (busy || disk == null) return;
         LinearLayout form = editorForm();
         String last = preferences.getString("disk-command-" + id, "");
@@ -794,6 +796,12 @@ public class MainActivity extends Activity {
             settingsButton(form, "Проверить последний ответ").setOnClickListener(view -> {
                 dialog.dismiss();
                 readMaintenance(id, name, last);
+            });
+        }
+        if (targets != null && targets.length() > 0) {
+            settingsButton(form, "Добавить команду").setOnClickListener(view -> {
+                dialog.dismiss();
+                showAddDiskCommand(id, name, targets);
             });
         }
         if (available == null || available.length() == 0) {
@@ -818,12 +826,70 @@ public class MainActivity extends Activity {
                 return;
             }
             dialog.dismiss();
-            sendMaintenance(id, name, "disk:" + value);
+            new AlertDialog.Builder(this).setTitle("Выполнить команду?")
+                    .setMessage(name + "\n" + value)
+                    .setNegativeButton("Отмена", null)
+                    .setPositiveButton("Выполнить", (confirmation, which) ->
+                            sendMaintenance(id, name, "disk:" + value))
+                    .show();
+        });
+    }
+
+    private void showAddDiskCommand(String id, String name, JSONArray targets) {
+        LinearLayout form = editorForm();
+        EditText title = editorField(form, "Название команды", 120);
+        android.widget.Spinner actions = new android.widget.Spinner(this);
+        java.util.ArrayList<String> values = new java.util.ArrayList<>();
+        java.util.ArrayList<String> labels = new java.util.ArrayList<>();
+        for (int i = 0; i < targets.length(); i++) {
+            String action = targets.optString(i);
+            if (action.isEmpty()) continue;
+            values.add(action);
+            labels.add("poweroff".equals(action) ? "Выключить риг" : action);
+        }
+        if (values.isEmpty()) return;
+        var adapter = new android.widget.ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_item, labels);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        actions.setAdapter(adapter);
+        form.addView(actions);
+        AlertDialog dialog = editor("Добавить команду · " + name, form, "Добавить");
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String label = title.getText().toString().trim();
+            if (!label.matches("[\\p{L}\\p{N}_][\\p{L}\\p{N}_ ./=\\-]{0,119}")) {
+                title.setError("Введите название буквами и цифрами.");
+                return;
+            }
+            JSONObject payload = new JSONObject();
+            try {
+                payload.put("name", label).put("target", values.get(actions.getSelectedItemPosition()));
+            } catch (JSONException error) {
+                showError(error);
+                return;
+            }
+            dialog.dismiss();
+            sendMaintenance(id, name, "add-command", payload);
+        });
+    }
+
+    private void showAgentUpdate(String id, String name, String current) {
+        LinearLayout form = editorForm();
+        form.addView(label("Текущая версия (SHA-256)\n" + current, 14));
+        EditText version = editorField(form, "SHA-256 подписанной версии", 64);
+        AlertDialog dialog = editor("Обновить агент · " + name, form, "Обновить");
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String digest = version.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
+            if (!digest.matches("[0-9a-f]{64}")) {
+                version.setError("Введите 64 шестнадцатеричных символа.");
+                return;
+            }
+            dialog.dismiss();
+            sendMaintenance(id, name, "agent-update:" + digest);
         });
     }
 
     private void showMaintenance(String id, String name, boolean online, boolean supported,
-                                 boolean sshServiceSupported) {
+                                 boolean sshServiceSupported, String agentDigest, boolean agentUpdateSupported) {
         if (busy || disk == null) return;
         String key = "maintenance-" + id;
         String last = preferences.getString(key, "");
@@ -832,15 +898,26 @@ public class MainActivity extends Activity {
         if (!supported) form.addView(label("Для отправки команд обновите агент на риге.", 14));
         else if (!online) form.addView(label("Дождитесь, пока риг появится в сети.", 14));
 
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(form);
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Обслуживание · " + name)
-                .setView(form)
+                .setView(scroll)
                 .setNegativeButton("Закрыть", null).create();
         if (!last.isEmpty()) {
             settingsButton(form, "Проверить ответ последней команды").setOnClickListener(view -> {
                 dialog.dismiss();
                 readMaintenance(id, name, last);
             });
+        }
+        if (!agentDigest.isEmpty()) {
+            Button update = settingsButton(form, "Обновить агент");
+            update.setEnabled(online && agentUpdateSupported);
+            update.setOnClickListener(view -> {
+                dialog.dismiss();
+                showAgentUpdate(id, name, agentDigest);
+            });
+            if (!agentUpdateSupported) form.addView(label("На риге нужен ключ проверки обновлений.", 14));
         }
         for (int i = 0; i < MAINTENANCE_PROFILES.length; i++) {
             String profile = MAINTENANCE_PROFILES[i];
@@ -865,14 +942,18 @@ public class MainActivity extends Activity {
     }
 
     private void sendMaintenance(String id, String name, String profile) {
+        sendMaintenance(id, name, profile, new JSONObject());
+    }
+
+    private void sendMaintenance(String id, String name, String profile, JSONObject payload) {
         if (busy || disk == null) return;
         setBusy(true);
         Disk client = disk;
         String commandId = UUID.randomUUID().toString().replace("-", "");
         network.execute(() -> {
             try {
-                client.send(id, "maintenance", commandId, new JSONObject().put("profile", profile));
-                String key = profile.startsWith("disk:") ? "disk-command-" : "maintenance-";
+                client.send(id, "maintenance", commandId, payload.put("profile", profile));
+                String key = (profile.startsWith("disk:") || "add-command".equals(profile)) ? "disk-command-" : "maintenance-";
                 preferences.edit().putString(key + id, commandId).apply();
                 runOnUiThread(() -> {
                     if (isDestroyed() || isFinishing()) return;
@@ -900,6 +981,7 @@ public class MainActivity extends Activity {
                         throw new JSONException("Ответ для другой команды");
                     }
                     String status = switch (result.optString("status")) {
+                        case "accepted" -> "Команда принята";
                         case "queued" -> "Риг получил команду";
                         case "running" -> "Команда выполняется";
                         case "done" -> "Команда завершилась";

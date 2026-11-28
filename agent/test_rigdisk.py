@@ -1,3 +1,5 @@
+import hashlib
+import io
 import json
 import pathlib
 import tempfile
@@ -178,6 +180,69 @@ class AmdGpuTest(unittest.TestCase):
                 (monitor / "temp1_input").unlink()
                 (monitor / "power1_input").unlink()
                 self.assertEqual(rigdisk.amd_gpu_status(pci), ["AMD GPU [1002:73df], , "])
+
+
+class RemoteAdministrationTest(unittest.TestCase):
+    def test_alias_can_only_reference_registered_actions(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                rigdisk, "STATE", pathlib.Path(directory)):
+            self.assertFalse(rigdisk.add_disk_alias({"name": "test", "target": "/bin/sh"}))
+            self.assertTrue(rigdisk.add_disk_alias({"name": "Выключить", "target": "poweroff"}))
+            self.assertFalse(rigdisk.add_disk_alias({"name": "Выключить", "target": "df -h"}))
+            self.assertEqual(rigdisk.disk_commands()["Выключить"], rigdisk.POWEROFF)
+
+    def test_poweroff_waits_for_acknowledgement_and_is_not_repeated(self):
+        name = "a" * 32 + ".json"
+        disk = Disk({})
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                rigdisk, "STATE", pathlib.Path(directory)), patch.object(rigdisk.subprocess, "run") as run:
+            expires = int(time.time()) + 100
+            with patch.object(disk, "write", side_effect=OSError("offline")):
+                with self.assertRaises(OSError):
+                    rigdisk.publish_poweroff(disk, "rig", name, expires)
+                run.assert_not_called()
+
+            def poweroff(*args, **kwargs):
+                self.assertEqual(disk.written["rig/maintenance-results/" + name]["status"], "accepted")
+                return rigdisk.subprocess.CompletedProcess(args, 0)
+
+            run.side_effect = poweroff
+            rigdisk.publish_poweroff(disk, "rig", name, expires)
+            rigdisk.publish_poweroff(disk, "rig", name, expires)
+            run.assert_called_once_with(rigdisk.POWEROFF, timeout=10, check=False)
+
+
+    def test_failed_agent_restart_restores_previous_file(self):
+        old = "VERSION = 'old'\n"
+        new = b"VERSION = 'new'\n"
+        digest = hashlib.sha256(new).hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            state = pathlib.Path(directory)
+            agent, key, token = (state / name for name in ("rigdisk.py", "key.pub", "token"))
+            agent.write_text(old)
+            key.touch()
+            token.write_text("test-token")
+            with (patch.object(rigdisk, "STATE", state),
+                  patch.object(rigdisk, "AGENT_PATH", agent),
+                  patch.object(rigdisk, "UPDATE_KEY", key),
+                  patch.object(rigdisk, "UPDATE_TOKEN", token),
+                  patch.object(rigdisk.Disk, "link", return_value="https://disk.example/package"),
+                  patch.object(rigdisk.urllib.request, "urlopen",
+                               side_effect=[io.BytesIO(new), io.BytesIO(b"signature")]),
+                  patch.object(rigdisk.subprocess, "run") as run):
+                def invoke(args, **kwargs):
+                    if args[0] == "openssl":
+                        self.assertEqual(agent.read_text(), old)
+                        return rigdisk.subprocess.CompletedProcess(args, 0)
+                    installed = agent.read_text()
+                    return rigdisk.subprocess.CompletedProcess(args, int(installed != old))
+
+                run.side_effect = invoke
+                ok, _ = rigdisk.update_agent(digest)
+                self.assertFalse(ok)
+                self.assertEqual(agent.read_text(), old)
+                self.assertEqual((state / "agent-previous.py").read_text(), old)
+                self.assertEqual(run.call_count, 3)
 
 
 if __name__ == "__main__":

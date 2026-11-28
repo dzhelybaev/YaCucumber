@@ -1,4 +1,5 @@
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -40,7 +41,12 @@ MAINTENANCE_SERVICES = {
     "ssh-start": (["/usr/bin/systemctl", "start", "ssh.service"],),
     "ssh-stop": (["/usr/bin/systemctl", "stop", "ssh.service"],),
 }
-DISK_COMMAND_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9 ./_=-]{0,119}")
+DISK_COMMAND_NAME = re.compile(r"[\w][\w ./_=-]{0,119}")
+POWEROFF = ["/usr/bin/systemctl", "poweroff"]
+AGENT_PATH = pathlib.Path("/usr/local/lib/rigdisk/rigdisk.py")
+UPDATE_TOKEN = pathlib.Path("/etc/rigdisk/token")
+UPDATE_KEY = pathlib.Path("/etc/rigdisk/agent-update.pub")
+UPDATE_DIGEST = re.compile(r"[0-9a-f]{64}")
 DISK_COMMANDS_FILE = pathlib.Path("/etc/rigdisk/disk-commands.json")
 DISK_COMMANDS = {
     "uname -r": ["/usr/bin/uname", "-r"],
@@ -52,7 +58,7 @@ DISK_COMMANDS = {
 }
 
 
-def disk_commands():
+def local_disk_commands():
     commands = dict(DISK_COMMANDS)
     try:
         fd = os.open(DISK_COMMANDS_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -76,6 +82,38 @@ def disk_commands():
                 and args[0].startswith("/")):
             commands[name] = args
     return commands
+
+
+def disk_commands():
+    commands = local_disk_commands()
+    catalog = {**commands, "poweroff": POWEROFF}
+    try:
+        aliases = json.loads((STATE / "command-aliases.json").read_text())
+    except (OSError, ValueError):
+        return commands
+    if not isinstance(aliases, dict):
+        return commands
+    for name, action in aliases.items():
+        if name not in commands and isinstance(action, str) and action in catalog:
+            commands[name] = catalog[action]
+    return commands
+
+
+def add_disk_alias(payload):
+    name, action = payload.get("name"), payload.get("target")
+    catalog = local_disk_commands()
+    if (not isinstance(name, str) or not DISK_COMMAND_NAME.fullmatch(name)
+            or not isinstance(action, str) or (action != "poweroff" and action not in catalog)
+            or name in catalog):
+        return False
+    path = STATE / "command-aliases.json"
+    aliases = json.loads(path.read_text()) if path.exists() else {}
+    if name in aliases:
+        return aliases[name] == action
+    if len(aliases) >= 32:
+        return False
+    atomic(path, json.dumps({**aliases, name: action}))
+    return True
 
 
 DIAGNOSTICS = (
@@ -391,6 +429,77 @@ def maintenance_result(path, status, output="", exit_code=None):
     atomic(path, json.dumps(result))
 
 
+def update_agent(digest):
+    if not UPDATE_KEY.is_file() or not UPDATE_DIGEST.fullmatch(digest):
+        return False, "Обновление агента не настроено."
+    previous = AGENT_PATH.read_bytes().decode("utf-8")
+    if hashlib.sha256(previous.encode()).hexdigest() == digest:
+        return True, "Эта версия уже установлена."
+
+    disk = Disk(UPDATE_TOKEN.read_text().strip())
+    source = f"{ROOT}/agent-updates/{digest}"
+    with tempfile.TemporaryDirectory() as directory:
+        package = pathlib.Path(directory)
+        for filename, limit in (("rigdisk.py", 262144), ("rigdisk.py.sig", 8192)):
+            with urllib.request.urlopen(disk.link("download", source + "/" + filename), timeout=20) as response:
+                data = response.read(limit + 1)
+            if not data or len(data) > limit:
+                return False, "Недопустимый размер пакета."
+            (package / filename).write_bytes(data)
+        binary = (package / "rigdisk.py").read_bytes()
+        if hashlib.sha256(binary).hexdigest() != digest:
+            return False, "Контрольная сумма не совпала."
+        verify = subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(UPDATE_KEY),
+                                 "-signature", str(package / "rigdisk.py.sig"), str(package / "rigdisk.py")],
+                                timeout=10, capture_output=True, check=False)
+        if verify.returncode:
+            return False, "Подпись пакета не прошла проверку."
+        source_text = binary.decode("utf-8")
+        compile(source_text, str(AGENT_PATH), "exec")
+
+    heartbeat = STATE / "agent-heartbeat"
+    heartbeat.unlink(missing_ok=True)
+    atomic(STATE / "agent-previous.py", previous)
+    confirmed = False
+    try:
+        atomic(AGENT_PATH, source_text)
+        if subprocess.run(["systemctl", "restart", "rigdisk.service"], timeout=30, check=False).returncode == 0:
+            deadline = time.monotonic() + 90
+            while time.monotonic() < deadline:
+                if heartbeat.exists() and heartbeat.read_text().strip() == digest:
+                    confirmed = True
+                    return True, "Агент обновлён и вышел на связь."
+                time.sleep(2)
+    finally:
+        if not confirmed:
+            atomic(AGENT_PATH, previous)
+            subprocess.run(["systemctl", "restart", "rigdisk.service"], timeout=30, check=True)
+    return False, "Новая версия не вышла на связь. Восстановлена предыдущая версия."
+
+
+def publish_poweroff(disk, rig, name, expires):
+    receipt = STATE / "maintenance" / name
+    receipt.parent.mkdir(mode=0o700, exist_ok=True)
+    if receipt.exists():
+        return
+    result_path = f"{rig}/maintenance-results/{name}"
+    result = {"id": name[:-5], "status": "accepted", "at": int(time.time()),
+              "output": "Риг принял команду выключения."}
+    disk.write(result_path, result)
+    if time.time() >= expires:
+        atomic(receipt, json.dumps({**result, "status": "failed", "output": "Срок команды истёк."}))
+        return
+    atomic(receipt, json.dumps({**result, "published": "accepted"}))
+    try:
+        launch = subprocess.run(POWEROFF, timeout=10, check=False)
+        if launch.returncode == 0:
+            return
+        status, output = "failed", "systemd отклонил выключение."
+    except (OSError, subprocess.TimeoutExpired):
+        status, output = "uncertain", "Не удалось проверить запуск выключения."
+    maintenance_result(receipt, status, output)
+
+
 def run_maintenance(command_id):
     if not re.fullmatch(r"[0-9a-f]{32}", command_id):
         raise ValueError("Invalid maintenance ID")
@@ -406,6 +515,13 @@ def run_maintenance(command_id):
             maintenance_result(path, "failed", "Другая команда обслуживания уже выполняется.")
             return
         maintenance_result(path, "running")
+        if profile.startswith("agent-update:"):
+            try:
+                success, message = update_agent(profile.split(":", 1)[1])
+            except (OSError, ValueError, KeyError, SyntaxError, subprocess.SubprocessError):
+                success, message = False, "Ошибка обновления агента. Проверьте журнал службы обслуживания."
+            maintenance_result(path, "done" if success else "failed", message)
+            return
         install = ["/usr/bin/apt-get", "-o", "DPkg::Lock::Timeout=30", "install", "-y"]
         if profile.startswith("disk:"):
             args = disk_commands().get(profile[5:])
@@ -526,9 +642,27 @@ def command(disk, rig_id, folder, name):
     if action == "maintenance":
         payload = data.get("payload")
         profile = payload.get("profile") if isinstance(payload, dict) else None
+        if MAINTENANCE_UNIT.is_file() and isinstance(profile, str):
+            rig = f"{ROOT}/rigs/{rig_id}"
+            if profile.startswith("disk:") and disk_commands().get(profile[5:]) == POWEROFF:
+                publish_poweroff(disk, rig, name, expires)
+                disk.delete(path)
+                return
+            if profile == "add-command":
+                receipt = STATE / "maintenance" / name
+                receipt.parent.mkdir(mode=0o700, exist_ok=True)
+                if not receipt.exists():
+                    success = add_disk_alias(payload)
+                    atomic(receipt, json.dumps(
+                        {"id": name[:-5], "status": "done" if success else "failed",
+                         "at": int(time.time()), "output": "Команда добавлена."
+                         if success else "Имя занято или действие недоступно."}))
+                disk.delete(path)
+                return
         if MAINTENANCE_UNIT.is_file() and isinstance(profile, str) and (
                 profile == "diagnostics" or profile in MAINTENANCE_PACKAGES
                 or profile in MAINTENANCE_SERVICES
+                or (profile.startswith("agent-update:") and UPDATE_DIGEST.fullmatch(profile[13:]))
                 or (profile.startswith("disk:") and DISK_COMMAND_NAME.fullmatch(profile[5:]))):
             queue_maintenance(STATE / "maintenance" / name, profile)
         disk.delete(path)
@@ -568,6 +702,7 @@ def main():
     disk = Disk(token)
     rig = f"{ROOT}/rigs/{rig_id}"
     inbox = rig + "/commands"
+    agent_digest = hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest()
     ready = False
     delay = 15
     while True:
@@ -585,8 +720,16 @@ def main():
                 "maintenance_supported": MAINTENANCE_UNIT.is_file(),
                 "ssh_service_supported": MAINTENANCE_UNIT.is_file(),
                 "disk_commands": sorted(disk_commands()) if MAINTENANCE_UNIT.is_file() else [],
+                "disk_command_targets": sorted(set(local_disk_commands()) | {"poweroff"})
+                if MAINTENANCE_UNIT.is_file() else [],
+                "agent_digest": agent_digest,
+                "agent_update_supported": MAINTENANCE_UNIT.is_file() and UPDATE_KEY.is_file(),
                 "gpu_power_limits": gpu_power_limits(), "gpu_clocks": gpu_clocks(),
             })
+            if UPDATE_KEY.is_file():
+                heartbeat = STATE / "agent-heartbeat"
+                if not heartbeat.exists() or heartbeat.read_text() != agent_digest:
+                    atomic(heartbeat, agent_digest)
             for item in list(disk.files(inbox)):
                 if item["type"] == "file":
                     if not re.fullmatch(r"[0-9a-f]{32}\.json", item["name"]):
