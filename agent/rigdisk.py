@@ -193,15 +193,62 @@ def redact_output(output, token):
     )
 
 
+def amd_gpu_status(pci=pathlib.Path("/sys/bus/pci/devices")):
+    devices = []
+    for device in sorted(pci.glob("*")):
+        try:
+            if (device.joinpath("vendor").read_text().strip() == "0x1002"
+                    and int(device.joinpath("class").read_text(), 16) >> 16 == 0x03):
+                device_id = device.joinpath("device").read_text().strip().removeprefix("0x")
+                devices.append((device, device_id))
+        except (OSError, ValueError):
+            continue
+    if not devices:
+        return []
+
+    names = {}
+    try:
+        result = subprocess.run(["lspci", "-D", "-nn", "-d", "1002:"],
+                                capture_output=True, text=True, timeout=5)
+        if result.returncode == 0:
+            for line in result.stdout.splitlines():
+                match = re.match(r"^(\S+) .*?\[03[0-9a-fA-F]{2}\]: (.+?) \[1002:[0-9a-fA-F]{4}\]", line)
+                if match:
+                    names[match[1]] = match[2].removeprefix("Advanced Micro Devices, Inc. [AMD/ATI] ")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+    rows = []
+    for device, device_id in devices[:64]:
+        model = names.get(device.name) or f"AMD GPU [1002:{device_id}]"
+        temperature, power = "", ""
+        for monitor in sorted(device.glob("hwmon/hwmon*")):
+            for field, divisor in (("temp1_input", 1000), ("power1_average", 1000000),
+                                   ("power1_input", 1000000)):
+                try:
+                    value = str(int(monitor.joinpath(field).read_text()) / divisor)
+                except (OSError, ValueError):
+                    continue
+                if field == "temp1_input":
+                    temperature = temperature or value
+                else:
+                    power = power or value
+        rows.append(f"{model.replace(',', ' ')}, {temperature}, {power}")
+    return rows
+
+
 def gpu_status():
+    nvidia = []
     try:
         result = subprocess.run(
             ["nvidia-smi", "--query-gpu=name,temperature.gpu,power.draw",
              "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5,
         )
-        return result.stdout.splitlines()[:64] if result.returncode == 0 else []
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return []
+        if result.returncode == 0:
+            nvidia = result.stdout.splitlines()[:64]
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return (nvidia + amd_gpu_status())[:64]
 
 
 def gpu_power_limits():

@@ -155,5 +155,30 @@ class RigSettingsTest(unittest.TestCase):
         self.assertEqual(rigdisk.gpu_clocks()[0]["memory"], 405)
 
 
+class AmdGpuTest(unittest.TestCase):
+    def test_amd_inventory_and_optional_hwmon(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pci = pathlib.Path(directory)
+            gpu = pci / "0000:03:00.0"
+            monitor = gpu / "hwmon/hwmon0"
+            monitor.mkdir(parents=True)
+            (gpu / "vendor").write_text("0x1002")
+            (gpu / "class").write_text("0x030000")
+            (gpu / "device").write_text("0x73df")
+            (monitor / "temp1_input").write_text("48500")
+            (monitor / "power1_input").write_text("24700000")
+            with patch.object(rigdisk.subprocess, "run") as run:
+                run.return_value = rigdisk.subprocess.CompletedProcess(
+                    [], 0, "0000:03:00.0 VGA compatible controller [0300]: "
+                    "Advanced Micro Devices, Inc. [AMD/ATI] Navi 22 [Radeon RX 6700 XT] [1002:73df]\n"
+                )
+                self.assertEqual(rigdisk.amd_gpu_status(pci),
+                                 ["Navi 22 [Radeon RX 6700 XT], 48.5, 24.7"])
+                run.side_effect = FileNotFoundError()
+                (monitor / "temp1_input").unlink()
+                (monitor / "power1_input").unlink()
+                self.assertEqual(rigdisk.amd_gpu_status(pci), ["AMD GPU [1002:73df], , "])
+
+
 if __name__ == "__main__":
     unittest.main()
