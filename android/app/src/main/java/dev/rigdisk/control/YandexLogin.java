@@ -48,6 +48,7 @@ final class YandexLogin {
 
     Dialog show(Activity activity, Result result) {
         Dialog dialog = new Dialog(activity);
+        dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         WebView web = new WebView(activity);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);

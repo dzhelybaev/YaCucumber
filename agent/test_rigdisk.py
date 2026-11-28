@@ -70,5 +70,50 @@ class JournalTest(unittest.TestCase):
         self.assertIsNone(rigdisk.service_journal("active-oauth-value"))
 
 
+class RigSettingsTest(unittest.TestCase):
+    def test_flight_sheet_is_saved_and_reports_only_summary(self):
+        sheet = {"name": "Pool", "miner": "xmrig", "algorithm": "rx/0",
+                 "wallet": "demo-address", "worker": "", "pool": "example.invalid:3333"}
+        with tempfile.TemporaryDirectory() as state:
+            with patch.object(rigdisk, "STATE", pathlib.Path(state)):
+                self.assertTrue(rigdisk.apply_flight_sheet(sheet))
+                path = pathlib.Path(state, "flight-sheet.conf")
+                self.assertIn("demo-address", path.read_text())
+                self.assertNotIn("wallet", rigdisk.active_flight_sheet())
+                self.assertFalse(rigdisk.apply_flight_sheet(dict(sheet, algorithm="bad\nargument")))
+                self.assertIn("rx/0", path.read_text())
+
+    @patch.object(rigdisk.subprocess, "run")
+    def test_power_limit_checks_driver_range_and_uuid(self, run):
+        uuid = "GPU-12345678-1234-1234-1234-123456789abc"
+        run.return_value.returncode = 0
+        run.return_value.stdout = f"{uuid}, GeForce, 100, 75.5, 150.9\n"
+        self.assertFalse(rigdisk.set_gpu_power_limit({"gpu": uuid, "watts": 75}))
+        self.assertEqual(run.call_count, 1)
+        self.assertTrue(rigdisk.set_gpu_power_limit({"gpu": uuid, "watts": 100}))
+        self.assertEqual(run.call_args.args[0], ["nvidia-smi", "-i", uuid, "-pl", "100"])
+
+
+    @patch.object(rigdisk.subprocess, "run")
+    def test_gpu_clock_checks_reported_maximum_and_supported_frequencies(self, run):
+        uuid = "GPU-12345678-1234-1234-1234-123456789abc"
+        clock = {"gpu": uuid, "kind": "memory", "mhz": 5000}
+        info = f"{uuid}, GeForce, 1750, 405, 2200, 8000\n"
+        with patch.object(rigdisk, "gpu_clocks", return_value=[
+            {"id": uuid, "core_max": 2200, "memory_max": 8000}
+        ]):
+            self.assertFalse(rigdisk.set_gpu_clock(dict(clock, mhz=8001)))
+            run.assert_not_called()
+            run.return_value.returncode = 0
+            run.return_value.stdout = "5000, 1750\n7000, 2200\n"
+            self.assertFalse(rigdisk.set_gpu_clock(dict(clock, mhz=6000)))
+            self.assertTrue(rigdisk.set_gpu_clock(clock))
+            self.assertEqual(run.call_args.args[0], ["nvidia-smi", "-i", uuid, "-lmc", "5000,5000"])
+            self.assertTrue(rigdisk.set_gpu_clock(dict(clock, kind="core", mhz=0)))
+            self.assertEqual(run.call_args.args[0], ["nvidia-smi", "-i", uuid, "-rgc"])
+        run.return_value.stdout = info
+        self.assertEqual(rigdisk.gpu_clocks()[0]["memory"], 405)
+
+
 if __name__ == "__main__":
     unittest.main()

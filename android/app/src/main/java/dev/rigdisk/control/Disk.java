@@ -31,44 +31,66 @@ final class Disk {
 
     private String request(URI uri, String method, boolean authorize, byte[] payload)
             throws IOException {
-        if (!"https".equals(uri.getScheme()) || uri.getHost() == null) {
-            throw new IOException("Требуется HTTPS");
-        }
-        HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
-        try {
-            connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(10000);
-            connection.setReadTimeout(15000);
-            connection.setRequestMethod(method);
-            if (authorize) {
-                connection.setRequestProperty("Authorization", "OAuth " + token);
+        for (int redirects = 0; ; redirects++) {
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null) {
+                throw new IOException("Требуется HTTPS");
             }
-            if (payload != null) {
-                connection.setDoOutput(true);
-                connection.setRequestProperty("Content-Type", "application/json");
-                connection.setFixedLengthStreamingMode(payload.length);
-                try (var output = connection.getOutputStream()) {
-                    output.write(payload);
+            HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
+            try {
+                connection.setInstanceFollowRedirects(false);
+                connection.setConnectTimeout(10000);
+                connection.setReadTimeout(15000);
+                connection.setRequestMethod(method);
+                if (authorize) {
+                    connection.setRequestProperty("Authorization", "OAuth " + token);
                 }
-            }
-            int status = connection.getResponseCode();
-            if (status < 200 || status >= 300) {
-                throw new HttpError(status);
-            }
-            try (var input = connection.getInputStream()) {
-                var output = new java.io.ByteArrayOutputStream();
-                byte[] buffer = new byte[4096];
-                int count;
-                while ((count = input.read(buffer)) != -1) {
-                    if (output.size() + count > 1_048_576) {
-                        throw new IOException("Слишком большой ответ Диска");
+                if (payload != null) {
+                    connection.setDoOutput(true);
+                    connection.setRequestProperty("Content-Type", "application/json");
+                    connection.setFixedLengthStreamingMode(payload.length);
+                    try (var output = connection.getOutputStream()) {
+                        output.write(payload);
                     }
-                    output.write(buffer, 0, count);
                 }
-                return new String(output.toByteArray(), StandardCharsets.UTF_8);
+                int status = connection.getResponseCode();
+                if ("GET".equals(method) && (status == 301 || status == 302 || status == 303
+                        || status == 307 || status == 308)) {
+                    String location = connection.getHeaderField("Location");
+                    if (location == null || location.isEmpty() || redirects == 5) {
+                        throw new HttpError(status);
+                    }
+                    URI next;
+                    try {
+                        next = uri.resolve(location);
+                    } catch (IllegalArgumentException error) {
+                        throw new HttpError(status);
+                    }
+                    if (authorize && (!uri.getHost().equalsIgnoreCase(next.getHost())
+                            || (uri.getPort() == -1 ? 443 : uri.getPort())
+                            != (next.getPort() == -1 ? 443 : next.getPort()))) {
+                        throw new HttpError(status);
+                    }
+                    uri = next;
+                    continue;
+                }
+                if (status < 200 || status >= 300) {
+                    throw new HttpError(status);
+                }
+                try (var input = connection.getInputStream()) {
+                    var output = new java.io.ByteArrayOutputStream();
+                    byte[] buffer = new byte[4096];
+                    int count;
+                    while ((count = input.read(buffer)) != -1) {
+                        if (output.size() + count > 1_048_576) {
+                            throw new IOException("Слишком большой ответ Диска");
+                        }
+                        output.write(buffer, 0, count);
+                    }
+                    return new String(output.toByteArray(), StandardCharsets.UTF_8);
+                }
+            } finally {
+                connection.disconnect();
             }
-        } finally {
-            connection.disconnect();
         }
     }
 
@@ -92,11 +114,12 @@ final class Disk {
         return new JSONObject(request(uri, "GET", false, null));
     }
 
-    void send(String id, String action, String commandId) throws Exception {
+    void send(String id, String action, String commandId, JSONObject payload) throws Exception {
         String path = RIGS + "/" + id + "/commands/" + commandId + ".json";
         URI uri = URI.create(api("/upload", path, "&overwrite=false").getString("href"));
         JSONObject command = new JSONObject().put("rig", id).put("action", action)
                 .put("expires", System.currentTimeMillis() / 1000 + 180);
+        if (payload != null) command.put("flight-sheet".equals(action) ? "sheet" : "payload", payload);
         request(uri, "PUT", false, command.toString().getBytes(StandardCharsets.UTF_8));
     }
 

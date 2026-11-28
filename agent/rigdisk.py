@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import pathlib
 import re
@@ -135,6 +136,140 @@ def gpu_status():
         return []
 
 
+def gpu_power_limits():
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "--query-gpu=uuid,name,power.limit,power.min_limit,power.max_limit",
+             "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    limits = []
+    if result.returncode != 0:
+        return limits
+    for row in result.stdout.splitlines()[:64]:
+        try:
+            uuid, name, current, minimum, maximum = [field.strip() for field in row.split(",")]
+            low, high = math.ceil(float(minimum)), math.floor(float(maximum))
+            current = float(current)
+            if re.fullmatch(r"GPU-[0-9a-fA-F-]{36}", uuid) and 0 < low <= high and math.isfinite(current):
+                limits.append({"id": uuid, "name": name, "current": current, "min": low, "max": high})
+        except (ValueError, OverflowError):
+            continue
+    return limits
+
+
+def set_gpu_power_limit(payload):
+    if not isinstance(payload, dict):
+        return False
+    watts = payload.get("watts")
+    uuid = payload.get("gpu")
+    if not isinstance(uuid, str) or type(watts) is not int:
+        return False
+    for gpu in gpu_power_limits():
+        if gpu["id"] == uuid and gpu["min"] <= watts <= gpu["max"]:
+            return subprocess.run(
+                ["nvidia-smi", "-i", uuid, "-pl", str(watts)],
+                capture_output=True, timeout=10, check=False,
+            ).returncode == 0
+    return False
+
+
+CLOCK_OPTIONS = {
+    "core": ("-lgc", "-rgc", 1),
+    "memory": ("-lmc", "-rmc", 0),
+}
+
+
+def gpu_clocks():
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "--query-gpu=uuid,name,clocks.current.graphics,clocks.current.memory,"
+             "clocks.max.graphics,clocks.max.memory", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if result.returncode != 0:
+        return []
+    clocks = []
+    for row in result.stdout.splitlines()[:64]:
+        fields = [field.strip() for field in row.split(",")]
+        if len(fields) != 6 or not re.fullmatch(r"GPU-[0-9a-fA-F-]{36}", fields[0]):
+            continue
+        uuid, name, *values = fields
+        entry = {"id": uuid, "name": name}
+        for key, value in zip(("core", "memory", "core_max", "memory_max"), values):
+            if value.isascii() and value.isdecimal():
+                entry[key] = int(value)
+        clocks.append(entry)
+    return clocks
+
+
+def set_gpu_clock(payload):
+    if not isinstance(payload, dict):
+        return False
+    uuid = payload.get("gpu")
+    kind = payload.get("kind")
+    mhz = payload.get("mhz")
+    if not isinstance(uuid, str) or not isinstance(kind, str) or kind not in CLOCK_OPTIONS:
+        return False
+    if type(mhz) is not int or mhz < 0:
+        return False
+    gpu = next((item for item in gpu_clocks() if item["id"] == uuid), None)
+    if gpu is None:
+        return False
+    lock, reset, column = CLOCK_OPTIONS[kind]
+    command = ["nvidia-smi", "-i", uuid]
+    if mhz == 0:
+        command.append(reset)
+    else:
+        if mhz > gpu.get(kind + "_max", 0):
+            return False
+        result = subprocess.run(
+            command + ["--query-supported-clocks=mem,gr", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        supported = set()
+        if result.returncode == 0:
+            for row in result.stdout.splitlines():
+                fields = row.split(",")
+                if len(fields) == 2 and fields[column].strip().isascii() and fields[column].strip().isdecimal():
+                    supported.add(int(fields[column]))
+        if supported and mhz not in supported:
+            return False
+        command.extend((lock, f"{mhz},{mhz}"))
+    return subprocess.run(command, capture_output=True, timeout=10, check=False).returncode == 0
+
+
+def apply_flight_sheet(sheet):
+    limits = {"name": 80, "miner": 40, "algorithm": 48, "wallet": 256,
+              "worker": 80, "pool": 256}
+    if not isinstance(sheet, dict) or sheet.keys() != limits.keys():
+        return False
+    for field, maximum in limits.items():
+        value = sheet[field]
+        if (not isinstance(value, str) or len(value) > maximum
+                or any(ord(character) < 32 or ord(character) == 127 for character in value)
+                or (field != "worker" and not value.strip())):
+            return False
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", sheet["miner"]):
+        return False
+    if not re.fullmatch(r"[A-Za-z0-9_./-]+", sheet["algorithm"]):
+        return False
+    atomic(STATE / "flight-sheet.conf", json.dumps(sheet, ensure_ascii=False))
+    return True
+
+
+def active_flight_sheet():
+    try:
+        data = json.loads((STATE / "flight-sheet.conf").read_text())
+        return {"name": data["name"], "miner": data["miner"], "algorithm": data["algorithm"]}
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
+        return None
+
+
+
 def command(disk, rig_id, folder, name):
     if not re.fullmatch(r"[0-9a-f]{32}\.json", name):
         return
@@ -146,7 +281,7 @@ def command(disk, rig_id, folder, name):
     action = data.get("action")
     expires = data.get("expires")
     if (data.get("rig") != rig_id or not isinstance(action, str)
-            or action not in ACTIONS or type(expires) is not int
+            or (action not in ACTIONS and action not in ("flight-sheet", "gpu-power-limit", "gpu-clock")) or type(expires) is not int
             or not time.time() < expires <= time.time() + 300):
         disk.delete(path)
         return
@@ -156,8 +291,15 @@ def command(disk, rig_id, folder, name):
     else:
         atomic(receipt, "uncertain")
         try:
-            result = subprocess.run(ACTIONS[action], timeout=45, check=False)
-            status = "accepted" if result.returncode == 0 else "failed"
+            if action == "flight-sheet":
+                status = "accepted" if apply_flight_sheet(data.get("sheet")) else "failed"
+            elif action == "gpu-power-limit":
+                status = "accepted" if set_gpu_power_limit(data.get("payload")) else "failed"
+            elif action == "gpu-clock":
+                status = "accepted" if set_gpu_clock(data.get("payload")) else "failed"
+            else:
+                result = subprocess.run(ACTIONS[action], timeout=45, check=False)
+                status = "accepted" if result.returncode == 0 else "failed"
         except (OSError, subprocess.TimeoutExpired):
             status = "uncertain"
         atomic(receipt, status)
@@ -190,6 +332,8 @@ def main():
                 "id": rig_id, "name": socket.gethostname(), "seen": int(time.time()),
                 "uptime": uptime(), "miner": miner_status(), "gpu": gpu_status(),
                 "journal": service_journal(token),
+                "flight_sheet_supported": True, "flight_sheet": active_flight_sheet(),
+                "gpu_power_limits": gpu_power_limits(), "gpu_clocks": gpu_clocks(),
             })
             for item in list(disk.files(inbox)):
                 if item["type"] == "file":

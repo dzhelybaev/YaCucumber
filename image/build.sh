@@ -34,4 +34,4 @@ xorriso -indev "$1" -outdev "$2" \
     -map "$temp/md5sum.txt" /md5sum.txt \
     -map "$temp/token.txt" /token.txt \
     -map "$temp/rigdisk" /rigdisk \
-    -boot_image any replay -volid YACUCUMBER_0_2_AMD64
+    -boot_image any replay -volid YACUCUMBER_0_3_AMD64

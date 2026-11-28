@@ -1,0 +1,15 @@
+[Unit]
+Description=YaCucumber XMRig worker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=rig-miner
+LoadCredential=flight-sheet:/var/lib/rigdisk/flight-sheet.conf
+ExecStart=/usr/bin/python3 /usr/local/lib/rigdisk/run-xmrig.py
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
