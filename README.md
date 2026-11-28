@@ -39,15 +39,43 @@ YaCucumber (прежние названия Cucumber и RigDisk) управля�
 
 1. [Скачайте исходники версии 0.2](https://github.com/dzhelybaev/YaCucumber/tree/version/v0.2) и распакуйте их в `C:\YaCucumber`. Проверьте, что сценарий находится по пути `C:\YaCucumber\image\build.sh`.
 2. Скачайте [Debian 13.8 amd64 netinst](https://www.debian.org/distrib/netinst), проверьте его по контрольной сумме Debian и положите `debian-13.8.0-amd64-netinst.iso` в папку проекта.
-3. Если `xorriso` ещё не установлен, выполните в Debian под WSL `sudo apt update && sudo apt install xorriso`. Затем выполните:
+3. Откройте **PowerShell** в Windows. Если `xorriso` ещё не установлен в Debian под WSL, выполните:
 
-   ```bash
-   cd /mnt/c/YaCucumber
-   bash image/build.sh debian-13.8.0-amd64-netinst.iso yacucumber-0.2-amd64.iso
-   xorriso -indev yacucumber-0.2-amd64.iso -report_el_torito plain
+   ```powershell
+   wsl -d Debian -- bash -c 'sudo apt update && sudo apt install xorriso'
    ```
 
-Готовый образ появится в `C:\YaCucumber\yacucumber-0.2-amd64.iso`. Последняя команда должна показать загрузочные записи BIOS и UEFI. Если исходный ISO остался в другой папке, укажите его фактический путь первым аргументом `image/build.sh`, например `/mnt/c/Cucumber/debian-13.8.0-amd64-netinst.iso`.
+4. Скопируйте и выполните в PowerShell одну команду сборки:
+
+   ```powershell
+   wsl -d Debian --cd /mnt/c/YaCucumber -- bash image/build.sh debian-13.8.0-amd64-netinst.iso yacucumber-0.2-amd64.iso
+   ```
+
+   Если исходный ISO лежит в другой папке, укажите его фактический путь первым аргументом сценария. Если готовый файл с этим именем уже существует, задайте другое имя выходного ISO.
+
+5. Дождитесь сообщения `completed successfully`. Образ появится в `C:\YaCucumber\yacucumber-0.2-amd64.iso`. После этого выполните **отдельную** команду проверки:
+
+   ```powershell
+   wsl -d Debian --cd /mnt/c/YaCucumber -- xorriso -indev yacucumber-0.2-amd64.iso -report_el_torito plain
+   ```
+
+   В отчёте должны быть загрузочные записи BIOS и UEFI. Если сценарий выводит `Usage`, проверьте, что команда сборки содержит ровно два аргумента после `build.sh`.
+
+**Альтернатива — команды в открытом Debian.** В PowerShell запустите:
+
+```powershell
+wsl -d Debian
+```
+
+Когда приглашение сменится с `PS C:\...` на `user@...$`, выполните в Debian по одной команде. Проверку запускайте после успешной сборки.
+
+```bash
+cd /mnt/c/YaCucumber
+bash image/build.sh debian-13.8.0-amd64-netinst.iso yacucumber-0.2-amd64.iso
+xorriso -indev yacucumber-0.2-amd64.iso -report_el_torito plain
+```
+
+Для возврата в PowerShell введите `exit`.
 
 ### APK для испытаний на Windows
 
