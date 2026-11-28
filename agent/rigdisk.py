@@ -1,10 +1,14 @@
+import fcntl
 import json
 import math
 import os
 import pathlib
 import re
 import socket
+import stat
 import subprocess
+import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -20,6 +24,67 @@ ACTIONS = {
     "restart": ["systemctl", "restart", "rig-miner.service"],
     "reboot": ["systemctl", "reboot"],
 }
+
+
+MAINTENANCE_UNIT = pathlib.Path("/etc/systemd/system/rigdisk-maintenance@.service")
+MAINTENANCE_PACKAGES = {
+    "wifi": ["network-manager", "wpasupplicant", "rfkill", "firmware-atheros",
+             "firmware-brcm80211", "firmware-iwlwifi", "firmware-mediatek",
+             "firmware-misc-nonfree", "firmware-realtek"],
+    "time": ["systemd-timesyncd"],
+    "amd": ["firmware-amd-graphics", "mesa-vulkan-drivers", "mesa-opencl-icd"],
+    "nvidia-open": ["linux-headers-amd64", "nvidia-open"],
+    "nvidia-legacy": ["linux-headers-amd64", "cuda-drivers"],
+}
+MAINTENANCE_SERVICES = {
+    "ssh-start": (["/usr/bin/systemctl", "start", "ssh.service"],),
+    "ssh-stop": (["/usr/bin/systemctl", "stop", "ssh.service"],),
+}
+DISK_COMMAND_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9 ./_=-]{0,119}")
+DISK_COMMANDS_FILE = pathlib.Path("/etc/rigdisk/disk-commands.json")
+DISK_COMMANDS = {
+    "uname -r": ["/usr/bin/uname", "-r"],
+    "ip -br addr": ["/usr/sbin/ip", "-br", "addr"],
+    "df -h": ["/usr/bin/df", "-h"],
+    "free -h": ["/usr/bin/free", "-h"],
+    "timedatectl status": ["/usr/bin/timedatectl", "status"],
+    "nvidia-smi": ["/usr/bin/nvidia-smi"],
+}
+
+
+def disk_commands():
+    commands = dict(DISK_COMMANDS)
+    try:
+        fd = os.open(DISK_COMMANDS_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as source:
+            info = os.fstat(source.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+                    or info.st_mode & 0o022 or info.st_size > 16384):
+                return commands
+            data = source.read(16385)
+        if len(data) > 16384:
+            return commands
+        extra = json.loads(data)
+    except (OSError, ValueError):
+        return commands
+    if not isinstance(extra, dict):
+        return commands
+    for name, args in list(extra.items())[:32]:
+        if (name not in commands and DISK_COMMAND_NAME.fullmatch(name)
+                and isinstance(args, list) and 1 <= len(args) <= 24
+                and all(isinstance(arg, str) and 0 < len(arg) <= 256 and "\0" not in arg for arg in args)
+                and args[0].startswith("/")):
+            commands[name] = args
+    return commands
+
+
+DIAGNOSTICS = (
+    ["/usr/bin/uname", "-r"],
+    ["/usr/sbin/ip", "-br", "addr"],
+    ["/usr/bin/timedatectl", "status"],
+    ["/usr/bin/lspci", "-nnk"],
+    ["/usr/bin/nvidia-smi"],
+)
 
 
 class Disk:
@@ -114,15 +179,18 @@ def service_journal(token):
         return None
     if result.returncode != 0:
         return None
-    output = result.stdout
+    output = redact_output(result.stdout, token)
+    return "\n".join(line[:320] for line in output.splitlines()[-50:])
+
+
+def redact_output(output, token):
     if token:
         output = output.replace(token, "[скрыто]")
     output = re.sub(r"https?://[^\s<>]+", "[URL скрыт]", output, flags=re.I)
-    output = re.sub(
+    return re.sub(
         r"(?i)\b(?:authorization|(?:access_|refresh_)?token|client_secret|password|api[_-]?key)"
         r"\s*[:=][^\r\n]*", "[секрет скрыт]", output,
     )
-    return "\n".join(line[:320] for line in output.splitlines()[-50:])
 
 
 def gpu_status():
@@ -270,6 +338,129 @@ def active_flight_sheet():
 
 
 
+def maintenance_result(path, status, output="", exit_code=None):
+    result = json.loads(path.read_text())
+    result.update(status=status, output=output, exit_code=exit_code, at=int(time.time()))
+    atomic(path, json.dumps(result))
+
+
+def run_maintenance(command_id):
+    if not re.fullmatch(r"[0-9a-f]{32}", command_id):
+        raise ValueError("Invalid maintenance ID")
+    path = STATE / "maintenance" / (command_id + ".json")
+    request = json.loads(path.read_text())
+    if request["status"] != "queued":
+        return
+    profile = request["profile"]
+    with (path.parent / "worker.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            maintenance_result(path, "failed", "Другая команда обслуживания уже выполняется.")
+            return
+        maintenance_result(path, "running")
+        install = ["/usr/bin/apt-get", "-o", "DPkg::Lock::Timeout=30", "install", "-y"]
+        if profile.startswith("disk:"):
+            args = disk_commands().get(profile[5:])
+            if args is None:
+                maintenance_result(path, "failed", "Команда больше не разрешена на риге.")
+                return
+            steps = (args,)
+        elif profile == "diagnostics":
+            steps = DIAGNOSTICS
+        elif profile in MAINTENANCE_SERVICES:
+            steps = MAINTENANCE_SERVICES[profile]
+        else:
+            steps = (
+                ["/usr/bin/apt-get", "-o", "APT::Update::Error-Mode=any", "update"],
+                install + MAINTENANCE_PACKAGES[profile],
+            )
+        if profile == "time":
+            steps += (["/usr/bin/systemctl", "enable", "--now", "systemd-timesyncd.service"],
+                      ["/usr/bin/timedatectl", "status"])
+        code = 0
+        with tempfile.TemporaryFile() as output:
+            for args in steps:
+                if (profile == "diagnostics" and args[0] == "/usr/bin/nvidia-smi"
+                        and not pathlib.Path(args[0]).exists()):
+                    output.write(b"nvidia-smi: not installed\n")
+                    continue
+                output.write(("$ " + " ".join(args) + "\n").encode())
+                output.flush()
+                try:
+                    process = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=output,
+                                             stderr=subprocess.STDOUT, check=False,
+                                             env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+                                                  "DEBIAN_FRONTEND": "noninteractive", "LC_ALL": "C.UTF-8",
+                                                  "NEEDRESTART_MODE": "l"})
+                    step_code = process.returncode
+                except OSError as error:
+                    output.write((str(error) + "\n").encode())
+                    output.flush()
+                    step_code = 127
+                if step_code:
+                    code = step_code
+                    if profile != "diagnostics":
+                        break
+            size = output.seek(0, os.SEEK_END)
+            output.seek(max(0, size - 16000))
+            body = output.read().decode(errors="replace")
+        token_path = pathlib.Path("/etc/rigdisk/token")
+        token = token_path.read_text().strip() if token_path.is_file() else ""
+        body = redact_output(body, token)
+        if size > 16000:
+            body = "[Показан конец вывода]\n" + body
+        maintenance_result(path, "done" if code == 0 else "failed", body, code)
+
+
+def publish_maintenance(disk, rig):
+    directory = STATE / "maintenance"
+    for path in directory.glob("*.json"):
+        result = json.loads(path.read_text())
+        if result["status"] in ("queued", "running"):
+            unit = f"rigdisk-maintenance@{path.stem}.service"
+            state = subprocess.run(["systemctl", "show", "-p", "ActiveState", "-p", "Job", unit],
+                                   capture_output=True, text=True, timeout=10, check=False)
+            properties = dict(line.split("=", 1) for line in state.stdout.splitlines() if "=" in line)
+            if (state.returncode == 0 and properties.get("Job", "") in ("", "0")
+                    and properties.get("ActiveState") in ("inactive", "failed")):
+                # Re-read after checking the unit, which may have just saved the final result.
+                result = json.loads(path.read_text())
+                if result["status"] in ("queued", "running"):
+                    maintenance_result(path, "uncertain", "Команда прервалась. Проверьте состояние рига.")
+                    result = json.loads(path.read_text())
+        if result.get("published") != result["status"]:
+            disk.write(f"{rig}/maintenance-results/{path.name}", result)
+            # Preserve worker updates that arrived during the upload.
+            if result["status"] not in ("queued", "running"):
+                result["published"] = result["status"]
+                atomic(path, json.dumps(result))
+        if result.get("published") and result["at"] < time.time() - 86400:
+            try:
+                disk.delete(f"{rig}/maintenance-results/{path.name}")
+            except urllib.error.HTTPError as error:
+                if error.code != 404:
+                    raise
+            path.unlink()
+
+
+def queue_maintenance(path, profile):
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    if path.exists():
+        return
+    atomic(path, json.dumps({"id": path.stem, "profile": profile, "status": "queued",
+                             "at": int(time.time())}))
+    try:
+        launch = subprocess.run(["systemctl", "start", "--no-block",
+                                 f"rigdisk-maintenance@{path.stem}.service"],
+                                timeout=10, check=False, capture_output=True)
+        if launch.returncode:
+            maintenance_result(path, "failed", "Не удалось запустить службу обслуживания.")
+    except (OSError, subprocess.TimeoutExpired):
+        # The request may already have reached systemd. The next poll checks the unit.
+        pass
+
+
 def command(disk, rig_id, folder, name):
     if not re.fullmatch(r"[0-9a-f]{32}\.json", name):
         return
@@ -281,8 +472,18 @@ def command(disk, rig_id, folder, name):
     action = data.get("action")
     expires = data.get("expires")
     if (data.get("rig") != rig_id or not isinstance(action, str)
-            or (action not in ACTIONS and action not in ("flight-sheet", "gpu-power-limit", "gpu-clock")) or type(expires) is not int
+            or (action not in ACTIONS and action not in ("flight-sheet", "gpu-power-limit", "gpu-clock", "maintenance")) or type(expires) is not int
             or not time.time() < expires <= time.time() + 300):
+        disk.delete(path)
+        return
+    if action == "maintenance":
+        payload = data.get("payload")
+        profile = payload.get("profile") if isinstance(payload, dict) else None
+        if MAINTENANCE_UNIT.is_file() and isinstance(profile, str) and (
+                profile == "diagnostics" or profile in MAINTENANCE_PACKAGES
+                or profile in MAINTENANCE_SERVICES
+                or (profile.startswith("disk:") and DISK_COMMAND_NAME.fullmatch(profile[5:]))):
+            queue_maintenance(STATE / "maintenance" / name, profile)
         disk.delete(path)
         return
     receipt = STATE / name
@@ -325,14 +526,18 @@ def main():
     while True:
         try:
             if not ready:
-                for folder in (ROOT, ROOT + "/rigs", rig, inbox):
+                for folder in (ROOT, ROOT + "/rigs", rig, inbox, rig + "/maintenance-results"):
                     disk.mkdir(folder)
                 ready = True
+            publish_maintenance(disk, rig)
             disk.write(rig + "/status.json", {
                 "id": rig_id, "name": socket.gethostname(), "seen": int(time.time()),
                 "uptime": uptime(), "miner": miner_status(), "gpu": gpu_status(),
                 "journal": service_journal(token),
                 "flight_sheet_supported": True, "flight_sheet": active_flight_sheet(),
+                "maintenance_supported": MAINTENANCE_UNIT.is_file(),
+                "ssh_service_supported": MAINTENANCE_UNIT.is_file(),
+                "disk_commands": sorted(disk_commands()) if MAINTENANCE_UNIT.is_file() else [],
                 "gpu_power_limits": gpu_power_limits(), "gpu_clocks": gpu_clocks(),
             })
             for item in list(disk.files(inbox)):
@@ -348,7 +553,7 @@ def main():
                 if receipt.stat().st_mtime < cutoff:
                     receipt.unlink()
             delay = 15
-        except (OSError, ValueError, KeyError) as error:
+        except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
             ready = False
             code = getattr(error, "code", "")
             print(f"Disk exchange failed: {type(error).__name__} {code}", flush=True)
@@ -358,4 +563,7 @@ def main():
 
 if __name__ == "__main__":
     os.umask(0o077)
-    main()
+    if len(sys.argv) == 3 and sys.argv[1] == "--maintenance":
+        run_maintenance(sys.argv[2])
+    else:
+        main()

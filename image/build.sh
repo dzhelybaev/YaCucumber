@@ -19,7 +19,7 @@ sed -i "/^[[:space:]]*append /s@ --- quiet@ $option --- quiet@" "$temp/isolinux/
 sed -i "/^[[:space:]]*linux .*vga=788 --- quiet/s@ --- quiet@ $option --- quiet@" "$temp/boot/grub/grub.cfg"
 grep -qF "$option" "$temp/isolinux/txt.cfg"
 grep -qF "$option" "$temp/boot/grub/grub.cfg"
-cp "$here"/{preseed.cfg,rigdisk.service,rigdisk-configure,install-agent.sh,provision-token.sh} "$temp/rigdisk/"
+cp "$here"/{preseed.cfg,rigdisk.service,rigdisk-maintenance@.service,rigdisk-configure,install-agent.sh,provision-token.sh} "$temp/rigdisk/"
 cp "$here/../agent/rigdisk.py" "$temp/rigdisk/"
 (
     cd "$temp"

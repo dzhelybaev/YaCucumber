@@ -1,0 +1,14 @@
+[Unit]
+Description=Read YaCucumber token from the USB configuration partition
+RequiresMountsFor=/run/yaconfig
+Before=rigdisk.service
+ConditionPathExists=!/etc/rigdisk/token
+ConditionPathExists=/run/yaconfig/token.txt
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/rigdisk/provision-token.sh /run/yaconfig/token.txt /etc/rigdisk
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target rigdisk.service

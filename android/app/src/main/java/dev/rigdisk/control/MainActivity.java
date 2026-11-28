@@ -27,6 +27,16 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
+    private static final String[] MAINTENANCE_PROFILES = {
+            "diagnostics", "wifi", "time", "amd", "nvidia-open", "nvidia-legacy", "ssh-start", "ssh-stop"
+    };
+    private static final String[] MAINTENANCE_LABELS = {
+            "Диагностика рига", "Установить Wi-Fi и прошивки", "Включить синхронизацию времени",
+            "Установить пакеты AMD", "Установить NVIDIA (открытый модуль)",
+            "Установить NVIDIA (проприетарный модуль)", "Запустить SSH на риге",
+            "Остановить SSH на риге"
+    };
+
     private final ExecutorService network = Executors.newSingleThreadExecutor();
     private final HashMap<String, String> pending = new HashMap<>();
     private LinearLayout cards;
@@ -417,18 +427,8 @@ public class MainActivity extends Activity {
         JSONObject sheet = rig.optJSONObject("flight_sheet");
         if (sheet != null) cards.addView(label("Полётный лист · " + sheet.optString("name")
                 + " · " + sheet.optString("algorithm"), 14));
-        cards.addView(label("Видеокарты", 19));
-        JSONArray gpu = rig.optJSONArray("gpu");
-        if (gpu == null || gpu.length() == 0) {
-            cards.addView(label("Данные видеокарт недоступны.", 14));
-        } else {
-            for (int i = 0; i < gpu.length(); i++) {
-                String[] fields = gpu.optString(i).split(",\\s*", 3);
-                cards.addView(label("GPU " + i + " · " + fields[0], 16));
-                if (fields.length == 3) cards.addView(label(
-                        "Температура " + fields[1] + " °C · Потребление " + fields[2] + " Вт", 14));
-            }
-        }
+        showGpuGrid(rig.optJSONArray("gpu"));
+        cards.addView(label("Команды", 19));
         LinearLayout first = new LinearLayout(this);
         addAction(first, name, id, "start", "Старт", online(rig));
         addAction(first, name, id, "stop", "Стоп", online(rig));
@@ -437,7 +437,85 @@ public class MainActivity extends Activity {
         addAction(second, name, id, "restart", "Перезапуск майнера", online(rig));
         addAction(second, name, id, "reboot", "Перезагрузка ОС", online(rig));
         cards.addView(second);
+        settingsButton(cards, "Обслуживание").setOnClickListener(view ->
+                showMaintenance(id, name, online(rig), rig.optBoolean("maintenance_supported"),
+                        rig.optBoolean("ssh_service_supported")));
+        settingsButton(cards, "Команда через Яндекс Диск").setOnClickListener(view ->
+                showDiskCommand(id, name, rig.optJSONArray("disk_commands")));
+        settingsButton(cards, "SSH · Выполнить команду").setOnClickListener(view ->
+                startActivity(new android.content.Intent(this, SshActivity.class)
+                        .putExtra("rig", id).putExtra("name", name).putExtra("dark", darkTheme)));
         settingsButton(cards, "Журнал").setOnClickListener(view -> showJournal(id, name));
+    }
+
+    private void showGpuGrid(JSONArray gpu) {
+        cards.addView(label("Видеокарты", 19));
+        if (gpu == null || gpu.length() == 0) {
+            cards.addView(label("Данные видеокарт недоступны.", 14));
+            return;
+        }
+
+        int gap = Math.round(8 * getResources().getDisplayMetrics().density);
+        double combinedPower = 0;
+        int measuredCards = 0;
+        for (int i = 0; i < gpu.length(); i += 2) {
+            LinearLayout row = new LinearLayout(this);
+            LinearLayout.LayoutParams rowLayout = new LinearLayout.LayoutParams(-1, -2);
+            rowLayout.topMargin = gap;
+            cards.addView(row, rowLayout);
+            for (int index = i; index < i + 2; index++) {
+                LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, -2, 1);
+                if (index > i) cell.setMarginStart(gap);
+                if (index >= gpu.length()) {
+                    row.addView(new android.widget.Space(this), cell);
+                    continue;
+                }
+                String[] fields = gpu.optString(index, "").split(",\\s*", 3);
+                String model = fields[0].trim();
+                if (model.isEmpty()) model = "Видеокарта";
+                double temperature = gpuNumber(fields, 1);
+                double watts = gpuNumber(fields, 2);
+                if (Double.isFinite(watts) && watts >= 0) {
+                    combinedPower += watts;
+                    measuredCards++;
+                }
+
+                LinearLayout tile = new LinearLayout(this);
+                tile.setOrientation(LinearLayout.VERTICAL);
+                tile.setPadding(gap, gap, gap, gap);
+                android.graphics.drawable.GradientDrawable surface =
+                        new android.graphics.drawable.GradientDrawable();
+                surface.setColor(darkTheme ? 0xFF24332B : 0xFFEAF2EC);
+                surface.setCornerRadius(gap);
+                tile.setBackground(surface);
+                tile.addView(label("GPU " + index, 12));
+                TextView title = label(model, 16);
+                title.setMinLines(2);
+                tile.addView(title);
+                tile.addView(label(Double.isFinite(temperature)
+                        ? String.format(java.util.Locale.getDefault(), "%.0f °C", temperature)
+                        : "Температура —", 14));
+                tile.addView(label(Double.isFinite(watts) && watts >= 0
+                        ? String.format(java.util.Locale.getDefault(), "%.0f Вт", watts)
+                        : "Потребление —", 14));
+                row.addView(tile, cell);
+            }
+        }
+        if (measuredCards > 0) {
+            String total = String.format(java.util.Locale.getDefault(), "%.0f Вт", combinedPower);
+            String coverage = measuredCards == gpu.length() ? ""
+                    : " · " + measuredCards + " из " + gpu.length() + " карт";
+            cards.addView(label("Потребление видеокарт · " + total + coverage, 14));
+        }
+    }
+
+    private double gpuNumber(String[] fields, int index) {
+        if (index >= fields.length) return Double.NaN;
+        try {
+            return Double.parseDouble(fields[index].trim());
+        } catch (NumberFormatException error) {
+            return Double.NaN;
+        }
     }
 
     private void showFlightSheets(JSONObject rig, String id) {
@@ -705,6 +783,164 @@ public class MainActivity extends Activity {
         scroll.addView(form);
         return new AlertDialog.Builder(this).setTitle(title).setView(scroll)
                 .setNegativeButton("Отмена", null).setPositiveButton(action, null).show();
+    }
+
+    private void showDiskCommand(String id, String name, JSONArray available) {
+        if (busy || disk == null) return;
+        LinearLayout form = editorForm();
+        String last = preferences.getString("disk-command-" + id, "");
+        AlertDialog dialog = editor("Команда через Диск · " + name, form, "Отправить");
+        if (!last.isEmpty()) {
+            settingsButton(form, "Проверить последний ответ").setOnClickListener(view -> {
+                dialog.dismiss();
+                readMaintenance(id, name, last);
+            });
+        }
+        if (available == null || available.length() == 0) {
+            form.addView(label("Обновите агент рига и дождитесь нового статуса.", 14));
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+            return;
+        }
+        EditText input = editorField(form, "Команда", 120);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setSaveEnabled(false);
+        form.addView(label("Доступные команды", 14));
+        java.util.Set<String> allowed = new java.util.HashSet<>();
+        for (int i = 0; i < available.length(); i++) {
+            String value = available.optString(i);
+            if (value.isEmpty() || !allowed.add(value)) continue;
+            settingsButton(form, value).setOnClickListener(view -> input.setText(value));
+        }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String value = input.getText().toString().trim();
+            if (!allowed.contains(value)) {
+                input.setError("Выберите команду, разрешённую на этом риге.");
+                return;
+            }
+            dialog.dismiss();
+            sendMaintenance(id, name, "disk:" + value);
+        });
+    }
+
+    private void showMaintenance(String id, String name, boolean online, boolean supported,
+                                 boolean sshServiceSupported) {
+        if (busy || disk == null) return;
+        String key = "maintenance-" + id;
+        String last = preferences.getString(key, "");
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        if (!supported) form.addView(label("Для отправки команд обновите агент на риге.", 14));
+        else if (!online) form.addView(label("Дождитесь, пока риг появится в сети.", 14));
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Обслуживание · " + name)
+                .setView(form)
+                .setNegativeButton("Закрыть", null).create();
+        if (!last.isEmpty()) {
+            settingsButton(form, "Проверить ответ последней команды").setOnClickListener(view -> {
+                dialog.dismiss();
+                readMaintenance(id, name, last);
+            });
+        }
+        for (int i = 0; i < MAINTENANCE_PROFILES.length; i++) {
+            String profile = MAINTENANCE_PROFILES[i];
+            if (profile.startsWith("ssh-") && !sshServiceSupported) continue;
+            String title = MAINTENANCE_LABELS[i];
+            Button button = settingsButton(form, title);
+            button.setEnabled(supported && online);
+            button.setOnClickListener(view -> {
+                dialog.dismiss();
+                String details = "Риг " + name + " · " + id.substring(0, 8);
+                if (profile.startsWith("nvidia-")) {
+                    details += "\n\nНужен настроенный репозиторий NVIDIA для Debian 13.";
+                }
+                new AlertDialog.Builder(this).setTitle(title).setMessage(details)
+                        .setNegativeButton("Отмена", null)
+                        .setPositiveButton("Отправить", (confirmation, which) ->
+                                sendMaintenance(id, name, profile))
+                        .show();
+            });
+        }
+        dialog.show();
+    }
+
+    private void sendMaintenance(String id, String name, String profile) {
+        if (busy || disk == null) return;
+        setBusy(true);
+        Disk client = disk;
+        String commandId = UUID.randomUUID().toString().replace("-", "");
+        network.execute(() -> {
+            try {
+                client.send(id, "maintenance", commandId, new JSONObject().put("profile", profile));
+                String key = profile.startsWith("disk:") ? "disk-command-" : "maintenance-";
+                preferences.edit().putString(key + id, commandId).apply();
+                runOnUiThread(() -> {
+                    if (isDestroyed() || isFinishing()) return;
+                    setBusy(false);
+                    showMaintenanceResult(id, name, commandId,
+                            "Команда отправлена. Риг заберёт её при следующем обмене.");
+                });
+            } catch (Exception error) {
+                showError(error);
+            }
+        });
+    }
+
+    private void readMaintenance(String id, String name, String commandId) {
+        if (busy || disk == null || !commandId.matches("[0-9a-f]{32}")) return;
+        setBusy(true);
+        Disk client = disk;
+        network.execute(() -> {
+            try {
+                String content;
+                try {
+                    JSONObject result = client.read(Disk.RIGS + "/" + id
+                            + "/maintenance-results/" + commandId + ".json");
+                    if (!commandId.equals(result.getString("id"))) {
+                        throw new JSONException("Ответ для другой команды");
+                    }
+                    String status = switch (result.optString("status")) {
+                        case "queued" -> "Риг получил команду";
+                        case "running" -> "Команда выполняется";
+                        case "done" -> "Команда завершилась";
+                        case "failed" -> "Ошибка выполнения";
+                        default -> "Результат неизвестен";
+                    };
+                    if (result.has("exit_code") && !result.isNull("exit_code")) {
+                        status += " · код выхода " + result.getInt("exit_code");
+                    }
+                    content = status + "\n\n" + result.optString("output", "");
+                } catch (Disk.HttpError error) {
+                    if (error.status != 404) throw error;
+                    content = "Ответа пока нет. Риг мог ещё не получить команду. "
+                            + "Ответ хранится сутки после завершения.";
+                }
+                String answer = content;
+                runOnUiThread(() -> {
+                    if (isDestroyed() || isFinishing()) return;
+                    setBusy(false);
+                    showMaintenanceResult(id, name, commandId, answer);
+                });
+            } catch (Exception error) {
+                showError(error);
+            }
+        });
+    }
+
+    private void showMaintenanceResult(String id, String name, String commandId, String content) {
+        ScrollView scroll = new ScrollView(this);
+        TextView output = label(content, 14);
+        output.setTextIsSelectable(true);
+        int padding = Math.round(20 * getResources().getDisplayMetrics().density);
+        output.setPadding(padding, padding, padding, padding);
+        scroll.addView(output);
+        new AlertDialog.Builder(this)
+                .setTitle("Ответ · " + name + " · " + commandId.substring(0, 8))
+                .setView(scroll)
+                .setNegativeButton("Закрыть", null)
+                .setPositiveButton("Проверить ответ", (dialog, which) ->
+                        readMaintenance(id, name, commandId))
+                .show();
     }
 
     private void showJournal(String id, String name) {

@@ -1,0 +1,16 @@
+[Unit]
+Description=Set the local YaCucumber password on first boot
+Before=getty@tty1.service
+ConditionPathExists=!/var/lib/yacucumber/account-ready
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/usb-first-boot.sh
+StandardInput=tty
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=multi-user.target

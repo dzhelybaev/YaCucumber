@@ -1,0 +1,9 @@
+[Unit]
+Description=YaCucumber maintenance %i
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/rigdisk/rigdisk.py --maintenance %i
+TimeoutStartSec=25min
+UMask=0077

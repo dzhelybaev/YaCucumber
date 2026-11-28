@@ -1,3 +1,4 @@
+import json
 import pathlib
 import tempfile
 import time
@@ -46,6 +47,45 @@ class CommandTest(unittest.TestCase):
                 rigdisk.command(disk, "rig-a", "queue", self.name)
                 self.assertEqual(disk.deleted, ["queue/" + self.name])
             run.assert_not_called()
+
+
+class MaintenanceTest(unittest.TestCase):
+    def test_maintenance_runs_only_once_and_publishes_output_for_its_id(self):
+        name = "b" * 32 + ".json"
+        rig = rigdisk.ROOT + "/rigs/rig-a"
+        disk = Disk({"rig": "rig-a", "action": "maintenance", "expires": int(time.time()) + 100,
+                     "payload": {"profile": "time", "args": ["untrusted-argument"]}})
+
+        def run_command(args, **options):
+            if "stdout" in options:
+                options["stdout"].write(b"password=private-value\npackage output\n")
+                options["stdout"].flush()
+            return rigdisk.subprocess.CompletedProcess(args, 0)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            state = pathlib.Path(temporary)
+            unit = state / "maintenance.service"
+            unit.touch()
+            with (patch.object(rigdisk, "STATE", state),
+                  patch.object(rigdisk, "MAINTENANCE_UNIT", unit),
+                  patch.object(rigdisk.subprocess, "run", side_effect=run_command) as run):
+                rigdisk.command(disk, "rig-a", rig + "/commands", name)
+                rigdisk.command(disk, "rig-a", rig + "/commands", name)
+                run.assert_called_once()
+                rigdisk.run_maintenance(name[:-5])
+                call_count = run.call_count
+                rigdisk.run_maintenance(name[:-5])
+                self.assertEqual(run.call_count, call_count)
+                self.assertNotIn("untrusted-argument", str(run.call_args_list))
+                rigdisk.publish_maintenance(disk, rig)
+                receipt = json.loads((state / "maintenance" / name).read_text())
+                self.assertEqual(receipt["published"], "done")
+
+        result = disk.written[rig + "/maintenance-results/" + name]
+        self.assertEqual(result["id"], name[:-5])
+        self.assertEqual(result["exit_code"], 0)
+        self.assertIn("package output", result["output"])
+        self.assertNotIn("private-value", result["output"])
 
 
 class JournalTest(unittest.TestCase):
