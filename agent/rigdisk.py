@@ -277,16 +277,22 @@ def amd_gpu_status(pci=pathlib.Path("/sys/bus/pci/devices")):
 
 def gpu_status():
     nvidia = []
+    ids = []
     try:
         result = subprocess.run(
-            ["nvidia-smi", "--query-gpu=name,temperature.gpu,power.draw",
+            ["nvidia-smi", "--query-gpu=uuid,name,temperature.gpu,power.draw",
              "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5,
         )
         if result.returncode == 0:
-            nvidia = result.stdout.splitlines()[:64]
+            for row in result.stdout.splitlines()[:64]:
+                uuid, separator, telemetry = row.partition(",")
+                if separator and re.fullmatch(r"GPU-[0-9a-fA-F-]{36}", uuid.strip()):
+                    nvidia.append(telemetry.strip())
+                    ids.append(uuid.strip())
     except (OSError, subprocess.TimeoutExpired):
         pass
-    return (nvidia + amd_gpu_status())[:64]
+    amd = amd_gpu_status()[:64 - len(nvidia)]
+    return nvidia + amd, ids + [None] * len(amd)
 
 
 def gpu_power_limits():
@@ -712,9 +718,10 @@ def main():
                     disk.mkdir(folder)
                 ready = True
             publish_maintenance(disk, rig)
+            gpu, gpu_ids = gpu_status()
             disk.write(rig + "/status.json", {
                 "id": rig_id, "name": socket.gethostname(), "seen": int(time.time()),
-                "uptime": uptime(), "miner": miner_status(), "gpu": gpu_status(),
+                "uptime": uptime(), "miner": miner_status(), "gpu": gpu, "gpu_ids": gpu_ids,
                 "journal": service_journal(token),
                 "flight_sheet_supported": True, "flight_sheet": active_flight_sheet(),
                 "maintenance_supported": MAINTENANCE_UNIT.is_file(),

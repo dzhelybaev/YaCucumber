@@ -39,7 +39,10 @@ public class MainActivity extends Activity {
 
     private final ExecutorService network = Executors.newSingleThreadExecutor();
     private final HashMap<String, String> pending = new HashMap<>();
-    private LinearLayout cards;
+    private LinearLayout cards, rigPanel, rigHeader, rigTabs;
+    private TextView screenTitle;
+    private Button backToRigs;
+    private ScrollView rigScroll;
     private TextView message;
     private Button refresh;
     private Disk disk;
@@ -65,31 +68,48 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         if (state != null) {
             selectedRig = state.getString("selected-rig");
-            section = state.getInt("rig-section");
+            section = Math.min(state.getInt("rig-section"), 2);
         }
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
-        int padding = Math.round(20 * getResources().getDisplayMetrics().density);
-        layout.setPadding(padding, padding * 2, padding, padding);
-        TextView title = label("Риги", 28);
-        layout.addView(title);
-        Button settings = new Button(this);
-        settings.setText("Настройки");
+        layout.setBackgroundColor(darkTheme ? 0xFF0D1510 : 0xFFF1F6F0);
+        layout.setPadding(dp(14), dp(8), dp(14), dp(12));
+        screenTitle = label("Риги", 24);
+        layout.addView(screenTitle);
+        LinearLayout toolbar = new LinearLayout(this);
+        layout.addView(toolbar);
+        backToRigs = compactButton("‹ Риги", false);
+        backToRigs.setOnClickListener(view -> {
+            selectedRig = null;
+            renderRigs();
+        });
+        toolbar.addView(backToRigs, new LinearLayout.LayoutParams(0, -2, 1));
+        backToRigs.setVisibility(android.view.View.GONE);
+        Button settings = compactButton("Настройки", false);
         settings.setOnClickListener(view -> {
             if (!busy) showSettings();
         });
-        layout.addView(settings);
-        refresh = new Button(this);
-        refresh.setText("Обновить");
+        toolbar.addView(settings, new LinearLayout.LayoutParams(0, -2, 1));
+        refresh = compactButton("Обновить", false);
         refresh.setOnClickListener(view -> load());
-        layout.addView(refresh);
+        toolbar.addView(refresh, new LinearLayout.LayoutParams(0, -2, 1));
+
         message = label("Подключите Яндекс Диск в настройках.", 15);
         layout.addView(message);
-        ScrollView scroll = new ScrollView(this);
+        rigPanel = new LinearLayout(this);
+        rigPanel.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams panelLayout = new LinearLayout.LayoutParams(-1, 0, 1);
+        panelLayout.topMargin = dp(8);
+        layout.addView(rigPanel, panelLayout);
+        rigHeader = new LinearLayout(this);
+        rigPanel.addView(rigHeader);
+        rigScroll = new ScrollView(this);
+        rigPanel.addView(rigScroll, new LinearLayout.LayoutParams(-1, 0, 1));
         cards = new LinearLayout(this);
         cards.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(cards);
-        layout.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        rigScroll.addView(cards);
+        rigTabs = new LinearLayout(this);
+        rigPanel.addView(rigTabs);
         setContentView(layout);
         setBusy(true);
         network.execute(() -> {
@@ -214,7 +234,8 @@ public class MainActivity extends Activity {
                     rigs = java.util.Collections.emptyList();
                     selectedRig = null;
                     pending.clear();
-                    cards.removeAllViews();
+                    renderRigs();
+                    message.setVisibility(android.view.View.VISIBLE);
                     message.setText("Подключите Яндекс Диск в настройках.");
                     finishSettingsWork(status, "Токен удалён с телефона.");
                 });
@@ -292,7 +313,21 @@ public class MainActivity extends Activity {
         TextView view = new TextView(this);
         view.setText(text);
         view.setTextSize(size);
+        view.setTextIsSelectable(true);
         return view;
+    }
+
+    private android.view.View selectableMessage(String text) {
+        ScrollView scroll = new ScrollView(this);
+        TextView content = label(text, 15);
+        content.setPadding(dp(24), dp(12), dp(24), dp(8));
+        scroll.addView(content);
+        return scroll;
+    }
+
+    private void copyText(String title, CharSequence value) {
+        android.content.ClipboardManager clipboard = getSystemService(android.content.ClipboardManager.class);
+        if (clipboard != null) clipboard.setPrimaryClip(android.content.ClipData.newPlainText(title, value));
     }
 
     private void setBusy(boolean value) {
@@ -303,6 +338,7 @@ public class MainActivity extends Activity {
     private void load() {
         if (busy || disk == null) return;
         setBusy(true);
+        message.setVisibility(android.view.View.VISIBLE);
         message.setText("Обновление…");
         Disk client = disk;
         network.execute(() -> {
@@ -313,6 +349,7 @@ public class MainActivity extends Activity {
                     setBusy(false);
                     this.rigs = rigs;
                     message.setText(rigs.isEmpty() ? "Риги пока не появились." : "");
+                    message.setVisibility(rigs.isEmpty() ? android.view.View.VISIBLE : android.view.View.GONE);
                     renderRigs();
                 });
             } catch (Exception error) {
@@ -323,6 +360,9 @@ public class MainActivity extends Activity {
 
     private void renderRigs() {
         cards.removeAllViews();
+        rigHeader.removeAllViews();
+        rigTabs.removeAllViews();
+        rigScroll.scrollTo(0, 0);
         for (JSONObject rig : rigs) {
             if (rig.optString("id").equals(selectedRig)) {
                 showRig(rig);
@@ -330,6 +370,10 @@ public class MainActivity extends Activity {
             }
         }
         selectedRig = null;
+        screenTitle.setVisibility(android.view.View.VISIBLE);
+        backToRigs.setVisibility(android.view.View.GONE);
+        rigPanel.setBackground(null);
+        rigPanel.setPadding(0, 0, 0, 0);
         for (JSONObject rig : rigs) {
             String id = rig.optString("id");
             Button button = settingsButton(cards, rig.optString("name", id)
@@ -351,49 +395,77 @@ public class MainActivity extends Activity {
     private void showRig(JSONObject rig) {
         String id = rig.optString("id");
         String name = rig.optString("name", id);
-        Button back = settingsButton(cards, "← Все риги");
-        back.setOnClickListener(view -> {
-            selectedRig = null;
-            renderRigs();
-        });
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.VERTICAL);
-        int inset = Math.round(16 * getResources().getDisplayMetrics().density);
-        header.setPadding(inset, inset, inset, inset);
-        android.graphics.drawable.GradientDrawable surface = new android.graphics.drawable.GradientDrawable();
-        surface.setColor(darkTheme ? 0xFF173C2E : 0xFFDEEFE4);
-        surface.setCornerRadius(inset);
-        header.setBackground(surface);
-        TextView heading = label(name, 27);
-        heading.setTextColor(darkTheme ? 0xFFF2FFF4 : 0xFF102D22);
-        header.addView(heading);
-        TextView connection = label((online(rig) ? "На связи" : "Нет свежих данных")
-                + " · " + id.substring(0, 8), 14);
-        connection.setTextColor(darkTheme ? 0xFFABD9BC : 0xFF285845);
-        header.addView(connection);
-        cards.addView(header);
+        screenTitle.setVisibility(android.view.View.GONE);
+        backToRigs.setVisibility(android.view.View.VISIBLE);
+        rigPanel.setBackground(panelSurface(darkTheme ? 0xFF131F18 : 0xFFFFFFFF, 16));
+        rigPanel.setPadding(dp(12), dp(12), dp(12), dp(10));
+        rigHeader.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        TextView heading = label(name, 23);
+        heading.setTypeface(null, android.graphics.Typeface.BOLD);
+        heading.setTextColor(darkTheme ? 0xFFEAF8EC : 0xFF13291C);
+        rigHeader.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        boolean connected = online(rig);
+        TextView badge = label(connected ? "На связи" : "Нет связи", 13);
+        badge.setTextColor(connected ? 0xFF142914 : (darkTheme ? 0xFFD0D9D1 : 0xFF35443A));
+        badge.setPadding(dp(9), dp(4), dp(9), dp(4));
+        badge.setBackground(panelSurface(connected ? 0xFFB8EC9A :
+                (darkTheme ? 0xFF28382D : 0xFFE8EFE8), 14));
+        rigHeader.addView(badge);
 
-        LinearLayout tabs = new LinearLayout(this);
-        String[] sections = {"Обзор", "Полётные листы", "Тюнинг"};
+        String[] sections = {"Карты", "Листы", "Действия"};
         for (int i = 0; i < sections.length; i++) {
             int index = i;
-            Button tab = new Button(this);
-            tab.setAllCaps(false);
-            tab.setText(sections[i]);
-            tab.setEnabled(section != index);
-            tabs.addView(tab, new LinearLayout.LayoutParams(0, -2, 1));
+            boolean active = section == index;
+            Button tab = compactButton(sections[i], active);
+            tab.setSelected(active);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+            if (i > 0) params.setMarginStart(dp(6));
+            rigTabs.addView(tab, params);
             tab.setOnClickListener(view -> {
                 section = index;
                 renderRigs();
             });
         }
-        cards.addView(tabs);
-        showResult(rig, id);
         switch (section) {
-            case 1 -> showFlightSheets(rig, id);
-            case 2 -> showTuning(rig, id);
-            default -> showOverview(rig, id, name);
+            case 1 -> {
+                showResult(rig, id);
+                showFlightSheets(rig, id);
+            }
+            case 2 -> {
+                showResult(rig, id);
+                showActions(rig, id, name);
+            }
+            default -> showGpuGrid(rig, id);
         }
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private android.graphics.drawable.GradientDrawable panelSurface(int color, int radius) {
+        var background = new android.graphics.drawable.GradientDrawable();
+        background.setColor(color);
+        background.setCornerRadius(dp(radius));
+        background.setStroke(dp(1), darkTheme ? 0xFF34483C : 0xFFC6D8C9);
+        return background;
+    }
+
+    private Button compactButton(String text, boolean active) {
+        Button button = new Button(this);
+        button.setText(text);
+        button.setAllCaps(false);
+        button.setTextSize(13);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setMinimumHeight(dp(48));
+        button.setPadding(dp(3), dp(4), dp(3), dp(4));
+        button.setTextColor(active ? 0xFF142914 : (darkTheme ? 0xFFEAF8EC : 0xFF173627));
+        var surface = panelSurface(active ? 0xFFB8EC9A :
+                (darkTheme ? 0xFF25392D : 0xFFE1EEE1), 8);
+        button.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x263F7050), surface, null));
+        return button;
     }
 
     private void showResult(JSONObject rig, String id) {
@@ -420,15 +492,13 @@ public class MainActivity extends Activity {
         if (pending.containsKey(id)) cards.addView(label("Команда отправлена. Нажмите «Обновить» для проверки.", 14));
     }
 
-    private void showOverview(JSONObject rig, String id, String name) {
+    private void showActions(JSONObject rig, String id, String name) {
         cards.addView(label("Состояние майнера · " + rig.optString("miner", "—"), 17));
         cards.addView(label("Время работы · " + rig.optLong("uptime") / 3600 + " ч "
                 + rig.optLong("uptime") / 60 % 60 + " мин", 14));
         JSONObject sheet = rig.optJSONObject("flight_sheet");
         if (sheet != null) cards.addView(label("Полётный лист · " + sheet.optString("name")
                 + " · " + sheet.optString("algorithm"), 14));
-        showGpuGrid(rig.optJSONArray("gpu"));
-        cards.addView(label("Команды", 19));
         LinearLayout first = new LinearLayout(this);
         addAction(first, name, id, "start", "Старт", online(rig));
         addAction(first, name, id, "stop", "Стоп", online(rig));
@@ -450,14 +520,15 @@ public class MainActivity extends Activity {
         settingsButton(cards, "Журнал").setOnClickListener(view -> showJournal(id, name));
     }
 
-    private void showGpuGrid(JSONArray gpu) {
-        cards.addView(label("Видеокарты", 19));
+    private void showGpuGrid(JSONObject rig, String id) {
+        JSONArray gpu = rig.optJSONArray("gpu");
+        JSONArray gpuIds = rig.optJSONArray("gpu_ids");
         if (gpu == null || gpu.length() == 0) {
             cards.addView(label("Данные видеокарт недоступны.", 14));
             return;
         }
 
-        int gap = Math.round(8 * getResources().getDisplayMetrics().density);
+        int gap = dp(8);
         double combinedPower = 0;
         int measuredCards = 0;
         for (int i = 0; i < gpu.length(); i += 2) {
@@ -485,21 +556,29 @@ public class MainActivity extends Activity {
                 LinearLayout tile = new LinearLayout(this);
                 tile.setOrientation(LinearLayout.VERTICAL);
                 tile.setPadding(gap, gap, gap, gap);
-                android.graphics.drawable.GradientDrawable surface =
-                        new android.graphics.drawable.GradientDrawable();
-                surface.setColor(darkTheme ? 0xFF24332B : 0xFFEAF2EC);
-                surface.setCornerRadius(gap);
-                tile.setBackground(surface);
-                tile.addView(label("GPU " + index, 12));
-                TextView title = label(model, 16);
-                title.setMinLines(2);
+                tile.setBackground(panelSurface(darkTheme ? 0xFF1B2B21 : 0xFFEAF4E9, 8));
+                String shortName = model.replaceFirst("^(?:NVIDIA )?GeForce ", "");
+                if (shortName.startsWith("Navi ") && shortName.contains("[")) {
+                    shortName = "Radeon " + shortName.substring(0, shortName.indexOf('[')).trim();
+                }
+                TextView title = label(shortName, 15);
+                title.setTypeface(null, android.graphics.Typeface.BOLD);
+                String fullModel = model;
+                String gpuId = gpuIds == null || gpuIds.isNull(index) ? "" : gpuIds.optString(index);
+                android.view.View.OnClickListener tune = view -> showTuning(rig, id, gpuId, fullModel);
+                tile.setOnClickListener(tune);
+                tile.setFocusable(true);
+                tile.setContentDescription("Тюнинг · " + fullModel);
+                title.setOnClickListener(tune);
                 tile.addView(title);
-                tile.addView(label(Double.isFinite(temperature)
-                        ? String.format(java.util.Locale.getDefault(), "%.0f °C", temperature)
-                        : "Температура —", 14));
-                tile.addView(label(Double.isFinite(watts) && watts >= 0
-                        ? String.format(java.util.Locale.getDefault(), "%.0f Вт", watts)
-                        : "Потребление —", 14));
+                String temp = Double.isFinite(temperature)
+                        ? String.format(java.util.Locale.getDefault(), "%.0f °C", temperature) : "— °C";
+                String power = Double.isFinite(watts) && watts >= 0
+                        ? String.format(java.util.Locale.getDefault(), "%.0f Вт", watts) : "— Вт";
+                TextView telemetry = label(temp + " · " + power, 13);
+                telemetry.setTextColor(darkTheme ? 0xFFADBBB0 : 0xFF415B49);
+                telemetry.setOnClickListener(tune);
+                tile.addView(telemetry);
                 row.addView(tile, cell);
             }
         }
@@ -507,7 +586,14 @@ public class MainActivity extends Activity {
             String total = String.format(java.util.Locale.getDefault(), "%.0f Вт", combinedPower);
             String coverage = measuredCards == gpu.length() ? ""
                     : " · " + measuredCards + " из " + gpu.length() + " карт";
-            cards.addView(label("Потребление видеокарт · " + total + coverage, 14));
+            LinearLayout summary = new LinearLayout(this);
+            summary.setPadding(dp(8), dp(5), dp(8), dp(5));
+            summary.setBackground(panelSurface(darkTheme ? 0xFF1B2B21 : 0xFFEAF4E9, 8));
+            summary.addView(label("Потребление", 14), new LinearLayout.LayoutParams(0, -2, 1));
+            summary.addView(label(total + coverage, 14));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+            params.topMargin = gap;
+            cards.addView(summary, params);
         }
     }
 
@@ -564,7 +650,7 @@ public class MainActivity extends Activity {
                             : common.optJSONObject(index - saved.length());
                     if (target != null) target.setText(wallet.optString("address"));
                     else new AlertDialog.Builder(this).setTitle(names[index])
-                            .setMessage(wallet.optString("address") + "\n" + wallet.optString("source"))
+                            .setView(selectableMessage(wallet.optString("address") + "\n" + wallet.optString("source")))
                             .setPositiveButton("Закрыть", null).show();
                 }).setNegativeButton("Закрыть", null).show();
     }
@@ -652,42 +738,50 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void showTuning(JSONObject rig, String id) {
-        cards.addView(label("Лимит мощности", 19));
-        JSONArray limits = rig.optJSONArray("gpu_power_limits");
-        if (limits == null || limits.length() == 0) {
-            cards.addView(label("Драйвер не сообщил диапазоны мощности видеокарт.", 14));
-        } else {
-            for (int i = 0; i < limits.length(); i++) {
-                JSONObject gpu = limits.optJSONObject(i);
-                if (gpu == null) continue;
-                cards.addView(label(gpu.optString("name"), 17));
-                cards.addView(label("Лимит: " + gpu.optString("current", "—") + " Вт. Диапазон: "
-                        + gpu.optInt("min") + "–" + gpu.optInt("max") + " Вт", 14));
-                Button edit = settingsButton(cards, "Изменить лимит мощности");
-                edit.setEnabled(online(rig));
-                edit.setOnClickListener(view -> editPowerLimit(id, gpu));
-            }
+    private JSONObject tuningEntry(JSONObject rig, String field, String gpuId) {
+        JSONArray entries = rig.optJSONArray(field);
+        if (gpuId.isEmpty() || entries == null) return null;
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject entry = entries.optJSONObject(i);
+            if (entry != null && gpuId.equals(entry.optString("id"))) return entry;
         }
-        cards.addView(label("Частоты NVIDIA", 19));
-        JSONArray clocks = rig.optJSONArray("gpu_clocks");
-        if (clocks == null || clocks.length() == 0) {
-            cards.addView(label("Драйвер или версия агента не предоставили данные о частотах.", 14));
-            return;
+        return null;
+    }
+
+    private void showTuning(JSONObject rig, String id, String gpuId, String model) {
+        if (busy) return;
+        JSONObject limits = tuningEntry(rig, "gpu_power_limits", gpuId);
+        JSONObject clocks = tuningEntry(rig, "gpu_clocks", gpuId);
+        LinearLayout form = editorForm();
+        form.addView(label(model, 16));
+        boolean connected = online(rig);
+        if (!connected) form.addView(label("Риг не на связи.", 14));
+        if (limits == null && clocks == null) {
+            form.addView(label(rig.has("gpu_ids")
+                    ? "Тюнинг этой карты недоступен."
+                    : "Для тюнинга из карточки обновите агент рига.", 14));
         }
-        for (int i = 0; i < clocks.length(); i++) {
-            JSONObject gpu = clocks.optJSONObject(i);
-            if (gpu == null) continue;
-            cards.addView(label(gpu.optString("name"), 17));
-            cards.addView(label("Ядро " + gpu.optString("core", "—") + " МГц · Память "
-                    + gpu.optString("memory", "—") + " МГц", 14));
-            Button core = settingsButton(cards, "Частота ядра");
-            Button memory = settingsButton(cards, "Частота памяти");
-            core.setEnabled(online(rig) && gpu.optInt("core_max") > 0);
-            memory.setEnabled(online(rig) && gpu.optInt("memory_max") > 0);
-            core.setOnClickListener(view -> editClock(id, gpu, "core", "Ядро"));
-            memory.setOnClickListener(view -> editClock(id, gpu, "memory", "Память"));
+        if (limits != null) {
+            form.addView(label("Лимит: " + limits.optString("current", "—") + " Вт · "
+                    + limits.optInt("min") + "–" + limits.optInt("max") + " Вт", 14));
+            Button edit = settingsButton(form, "Изменить лимит мощности");
+            edit.setEnabled(connected);
+            edit.setOnClickListener(view -> editPowerLimit(id, limits));
         }
+        if (clocks != null) {
+            form.addView(label("Ядро " + clocks.optString("core", "—") + " МГц · Память "
+                    + clocks.optString("memory", "—") + " МГц", 14));
+            Button core = settingsButton(form, "Частота ядра");
+            Button memory = settingsButton(form, "Частота памяти");
+            core.setEnabled(connected && clocks.optInt("core_max") > 0);
+            memory.setEnabled(connected && clocks.optInt("memory_max") > 0);
+            core.setOnClickListener(view -> editClock(id, clocks, "core", "Ядро"));
+            memory.setOnClickListener(view -> editClock(id, clocks, "memory", "Память"));
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(form);
+        new AlertDialog.Builder(this).setTitle("Тюнинг видеокарты").setView(scroll)
+                .setPositiveButton("Закрыть", null).show();
     }
 
     private void editClock(String id, JSONObject gpu, String kind, String title) {
@@ -827,7 +921,7 @@ public class MainActivity extends Activity {
             }
             dialog.dismiss();
             new AlertDialog.Builder(this).setTitle("Выполнить команду?")
-                    .setMessage(name + "\n" + value)
+                    .setView(selectableMessage(name + "\n" + value))
                     .setNegativeButton("Отмена", null)
                     .setPositiveButton("Выполнить", (confirmation, which) ->
                             sendMaintenance(id, name, "disk:" + value))
@@ -931,7 +1025,7 @@ public class MainActivity extends Activity {
                 if (profile.startsWith("nvidia-")) {
                     details += "\n\nНужен настроенный репозиторий NVIDIA для Debian 13.";
                 }
-                new AlertDialog.Builder(this).setTitle(title).setMessage(details)
+                new AlertDialog.Builder(this).setTitle(title).setView(selectableMessage(details))
                         .setNegativeButton("Отмена", null)
                         .setPositiveButton("Отправить", (confirmation, which) ->
                                 sendMaintenance(id, name, profile))
@@ -1012,17 +1106,19 @@ public class MainActivity extends Activity {
     private void showMaintenanceResult(String id, String name, String commandId, String content) {
         ScrollView scroll = new ScrollView(this);
         TextView output = label(content, 14);
-        output.setTextIsSelectable(true);
+        output.setTypeface(android.graphics.Typeface.MONOSPACE);
         int padding = Math.round(20 * getResources().getDisplayMetrics().density);
         output.setPadding(padding, padding, padding, padding);
         scroll.addView(output);
-        new AlertDialog.Builder(this)
+        AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Ответ · " + name + " · " + commandId.substring(0, 8))
                 .setView(scroll)
                 .setNegativeButton("Закрыть", null)
+                .setNeutralButton("Копировать", null)
                 .setPositiveButton("Проверить ответ", (dialog, which) ->
                         readMaintenance(id, name, commandId))
                 .show();
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> copyText("Ответ рига", content));
     }
 
     private void showJournal(String id, String name) {
@@ -1048,15 +1144,18 @@ public class MainActivity extends Activity {
                     }
                     ScrollView scroll = new ScrollView(this);
                     TextView log = label(content, 14);
-                    log.setTextIsSelectable(true);
+                    log.setTypeface(android.graphics.Typeface.MONOSPACE);
                     int padding = Math.round(20 * getResources().getDisplayMetrics().density);
                     log.setPadding(padding, padding, padding, padding);
                     scroll.addView(log);
-                    new AlertDialog.Builder(this)
+                    AlertDialog dialog = new AlertDialog.Builder(this)
                             .setTitle("Журнал · " + name + " · " + id.substring(0, 8))
                             .setView(scroll)
+                            .setNeutralButton("Копировать", null)
                             .setPositiveButton("Закрыть", null)
                             .show();
+                    dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view ->
+                            copyText("Журнал рига", log.getText()));
                 });
             } catch (Exception error) {
                 showError(error);
@@ -1073,7 +1172,7 @@ public class MainActivity extends Activity {
         button.setOnClickListener(view -> {
             if (busy) return;
             new AlertDialog.Builder(this).setTitle(title)
-                    .setMessage("Риг " + name + " · " + id.substring(0, 8))
+                    .setView(selectableMessage("Риг " + name + " · " + id.substring(0, 8)))
                     .setNegativeButton("Отмена", null)
                     .setPositiveButton("Отправить", (dialog, which) -> send(id, action, null))
                     .show();
@@ -1105,6 +1204,7 @@ public class MainActivity extends Activity {
             if (isDestroyed()) return;
             setBusy(false);
             String detail = error instanceof Disk.HttpError http ? " (HTTP " + http.status + ")" : "";
+            message.setVisibility(android.view.View.VISIBLE);
             message.setText("Ошибка обмена с Яндекс Диском" + detail);
         });
     }

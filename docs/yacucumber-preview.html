@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YaCucumber · Экран рига</title>
+<style>
+  :root { color-scheme: dark; --page:#0b130e; --panel:#131f18; --tile:#1b2b21; --border:#34483c; --text:#eaf8ec; --muted:#adbbb0; --lime:#b8ec9a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--page); color:var(--text); font: 16px/1.4 system-ui,sans-serif; }
+  button,input,select { font:inherit; }
+  button { cursor:pointer; border:1px solid var(--border); border-radius:9px; background:#25392d; color:var(--text); padding:.6rem .75rem; min-height:44px; }
+  button:hover { background:#30483a; }
+  button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible { outline:2px solid var(--lime); outline-offset:3px; }
+  [hidden] { display:none!important; }
+  .app { width:min(100%,470px); margin:auto; min-height:100dvh; display:flex; flex-direction:column; padding:12px 14px max(12px,env(safe-area-inset-bottom)); }
+  .toolbar { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; margin-bottom:8px; }
+  .toolbar button { padding-inline:4px; font-size:.85rem; }
+  .rig { flex:1; min-width:0; display:flex; flex-direction:column; padding:12px; background:var(--panel); border:1px solid var(--border); border-radius:16px; }
+  .header,.total { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  h1 { font-size:1.45rem; letter-spacing:-.045em; margin:0; overflow-wrap:anywhere; }
+  h2 { margin:0 0 .65rem; font-size:1.12rem; }
+  .badge { flex:none; border-radius:24px; background:var(--lime); color:#142914; padding:4px 9px; font-size:.82rem; }
+  .content { flex:1; padding:12px 0; }
+  .gpu-grid,.buttons { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+  .tile,.total,.detail { padding:10px; background:var(--tile); border:1px solid var(--border); border-radius:8px; }
+  .tile { min-width:0; text-align:start; }
+  .tile strong,.tile span { display:block; }
+  .tile span,.total span:last-child,.muted { color:var(--muted); }
+  .tile span { font-size:.86rem; }
+  .total { margin-top:8px; padding-block:6px; font-size:.92rem; }
+  .tabs { position:sticky; bottom:0; display:grid; gap:6px; grid-template-columns:repeat(3,minmax(0,1fr)); background:var(--panel); padding:6px 0 0; }
+  .tabs button { padding-inline:4px; }
+  .tabs [aria-selected="true"],.primary { color:#142914; background:var(--lime); border-color:#9ecf85; }
+  .detail { margin:0 0 8px; }
+  .detail p { margin:3px 0; }
+  .actions { display:grid; gap:8px; }
+  dialog { width:min(420px,calc(100% - 28px)); max-height:calc(100dvh - 28px); color:var(--text); background:var(--panel); border:1px solid var(--border); border-radius:16px; padding:16px; }
+  dialog::backdrop { background:#000a; }
+  dialog p { margin:.25rem 0 .8rem; }
+  dialog .buttons { margin-top:12px; }
+  pre { white-space:pre-wrap; overflow-wrap:anywhere; background:#0c1610; border-radius:8px; padding:10px; margin:0; }
+  input,select { width:100%; margin:.3rem 0 .8rem; padding:.55rem; color:var(--text); background:var(--page); border:1px solid var(--border); border-radius:6px; }
+  .copy-status { min-height:1.4em; margin-top:8px; color:var(--muted); font-size:.86rem; }
+</style>
+</head>
+<body>
+<main class="app">
+  <nav class="toolbar" aria-label="Риги и настройки">
+    <button type="button" data-dialog="rigs">‹ Риги</button>
+    <button type="button" data-dialog="settings">Настройки</button>
+    <button type="button" id="refresh">Обновить</button>
+  </nav>
+  <section class="rig" aria-labelledby="rig-name">
+    <header class="header"><h1 id="rig-name">cucumber01</h1><span class="badge" aria-live="polite">На связи</span></header>
+    <div class="content">
+      <section id="cards" role="tabpanel" aria-labelledby="tab-cards">
+        <div class="gpu-grid" aria-label="Видеокарты">
+          <button type="button" class="tile" data-gpu="RTX 5060" aria-label="Тюнинг · RTX 5060"><strong>RTX 5060</strong><span>58 °C · 113 Вт</span></button>
+          <button type="button" class="tile" data-gpu="RTX 4060" aria-label="Тюнинг · RTX 4060"><strong>RTX 4060</strong><span>53 °C · 84 Вт</span></button>
+          <button type="button" class="tile" data-gpu="RTX 2060 S" aria-label="Тюнинг · RTX 2060 S"><strong>RTX 2060 S</strong><span>63 °C · 117 Вт</span></button>
+          <button type="button" class="tile" data-gpu="RX 6700 XT" aria-label="Тюнинг · RX 6700 XT"><strong>RX 6700 XT</strong><span>62 °C · 107 Вт</span></button>
+        </div>
+        <div class="total"><span>Потребление</span><span>421 Вт</span></div>
+      </section>
+      <section id="sheets" role="tabpanel" aria-labelledby="tab-sheets" hidden>
+        <div class="detail"><h2>Полётные листы</h2><p>Рабочий лист не выбран.</p></div>
+        <button type="button" data-dialog="sheet">Новый полётный лист</button>
+      </section>
+      <section id="actions" role="tabpanel" aria-labelledby="tab-actions" hidden>
+        <div class="detail"><p>Состояние майнера · остановлен</p><p class="muted">Время работы · 17 мин</p></div>
+        <div class="actions">
+          <div class="buttons">
+            <button type="button" data-dialog="demo">Старт</button><button type="button" data-dialog="demo">Стоп</button>
+            <button type="button" data-dialog="demo">Перезапуск майнера</button><button type="button" data-dialog="demo">Перезагрузка ОС</button>
+          </div>
+          <button type="button" data-dialog="service">Обслуживание</button>
+          <button type="button" data-dialog="command">Команда через Яндекс Диск</button>
+          <button type="button" data-dialog="demo">SSH · Выполнить команду</button>
+          <button type="button" data-dialog="journal">Журнал</button>
+        </div>
+      </section>
+    </div>
+    <nav class="tabs" role="tablist" aria-label="Разделы рига">
+      <button type="button" role="tab" id="tab-cards" aria-controls="cards" aria-selected="true">Карты</button>
+      <button type="button" role="tab" id="tab-sheets" aria-controls="sheets" aria-selected="false" tabindex="-1">Листы</button>
+      <button type="button" role="tab" id="tab-actions" aria-controls="actions" aria-selected="false" tabindex="-1">Действия</button>
+    </nav>
+  </section>
+</main>
+<dialog aria-labelledby="dialog-title">
+  <h2 id="dialog-title"></h2>
+  <div id="dialog-body"></div>
+  <div class="buttons">
+    <button type="button" id="close">Закрыть</button>
+    <button type="button" class="primary" id="copy" hidden>Копировать</button>
+  </div>
+  <div class="copy-status" aria-live="polite" id="copy-status" hidden></div>
+</dialog>
+<script>
+  const tabs = [...document.querySelectorAll('[role=tab]')];
+  function selectTab(selected) {
+    for (const tab of tabs) {
+      const active = tab === selected;
+      tab.setAttribute('aria-selected', String(active));
+      tab.tabIndex = active ? 0 : -1;
+      document.getElementById(tab.getAttribute('aria-controls')).hidden = !active;
+    }
+  }
+  for (const tab of tabs) {
+    tab.addEventListener('click', () => selectTab(tab));
+    tab.addEventListener('keydown', event => {
+      const offset = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+      if (!offset) return;
+      event.preventDefault();
+      const next = tabs[(tabs.indexOf(tab) + offset + tabs.length) % tabs.length];
+      selectTab(next);
+      next.focus();
+    });
+  }
+
+  const dialog = document.querySelector('dialog');
+  const title = document.getElementById('dialog-title');
+  const body = document.getElementById('dialog-body');
+  const copy = document.getElementById('copy');
+  const feedback = document.getElementById('copy-status');
+  let output = null;
+  function openDialog(heading, content, isOutput = false) {
+    title.textContent = heading;
+    const block = document.createElement(isOutput ? 'pre' : 'p');
+    block.textContent = content;
+    body.replaceChildren(block);
+    output = isOutput ? block : null;
+    copy.hidden = feedback.hidden = !isOutput;
+    feedback.textContent = '';
+    if (!dialog.open) dialog.showModal();
+  }
+
+  for (const button of document.querySelectorAll('[data-dialog]')) {
+    button.addEventListener('click', () => {
+      switch (button.dataset.dialog) {
+        case 'rigs': openDialog('Риги', 'cucumber01 · На связи'); break;
+        case 'settings': openDialog('Настройки', 'В этом HTML показаны демонстрационные данные.'); break;
+        case 'sheet': openDialog('Новый полётный лист', 'Монета, кошелёк, пул и майнер настраиваются в APK.'); break;
+        case 'journal': openDialog('Журнал · cucumber01', 'Демонстрационный вывод\nrigdisk.service: агент запущен\nСвязь с Яндекс Диском установлена', true); break;
+        case 'service': openDialog('Обслуживание · cucumber01', 'Диагностика рига\nОбновить агент\nУстановка пакетов', true); break;
+        case 'command': openDialog('Ответ · cucumber01', 'Демонстрационный вывод · код выхода 0\n\n$ df -h\nФайловая система  Размер  Доступно\n/dev/sdb2          26G     24G', true); break;
+        default: openDialog(button.textContent, 'В HTML доступен предпросмотр. Команды ригу отправляются из APK.');
+      }
+    });
+  }
+  for (const tile of document.querySelectorAll('[data-gpu]')) {
+    tile.addEventListener('click', () => {
+      const model = tile.dataset.gpu;
+      openDialog('Тюнинг · ' + model,
+        model.startsWith('RX') ? 'Тюнинг этой карты недоступен.' : 'Лимит мощности, частота ядра и частота памяти');
+      if (model.startsWith('RX')) return;
+      const controls = document.createElement('div');
+      controls.className = 'actions';
+      for (const setting of ['Лимит мощности', 'Частота ядра', 'Частота памяти']) {
+        const field = document.createElement('label');
+        const input = document.createElement('input');
+        input.type = 'number';
+        input.min = '0';
+        input.placeholder = setting === 'Лимит мощности' ? 'Вт' : 'МГц';
+        field.append(setting, input);
+        controls.append(field);
+      }
+      body.replaceChildren(controls);
+    });
+  }
+  document.getElementById('close').addEventListener('click', () => dialog.close());
+  document.getElementById('refresh').addEventListener('click', () => {
+    const badge = document.querySelector('.badge');
+    badge.textContent = 'Обновлено';
+    window.setTimeout(() => { badge.textContent = 'На связи'; }, 900);
+  });
+  copy.addEventListener('click', async () => {
+    if (!output) return;
+    try {
+      await navigator.clipboard.writeText(output.textContent);
+      feedback.textContent = 'Скопировано';
+    } catch {
+      const selection = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(output);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      let copied = false;
+      try { copied = document.execCommand('copy'); } catch {}
+      feedback.textContent = copied ? 'Скопировано' : 'Текст выделен. Выберите «Копировать».';
+      if (copied) selection.removeAllRanges();
+    }
+  });
+</script>
+</body>
+</html>

@@ -56,8 +56,10 @@ public final class SshActivity extends Activity {
         TextView title = new TextView(this);
         title.setText("SSH · " + getIntent().getStringExtra("name"));
         title.setTextSize(22);
+        title.setTextIsSelectable(true);
         content.addView(title);
         status = new TextView(this);
+        status.setTextIsSelectable(true);
         content.addView(status);
 
         settings = new ScrollView(this);
