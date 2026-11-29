@@ -174,7 +174,7 @@ xorriso -indev yacucumber-0.3-amd64.iso -report_el_torito plain
 
 | Версия | Что нового |
 | --- | --- |
-| [0.6](https://github.com/dzhelybaev/YaCucumber/tree/version/v0.6) | Расширенный Watchdog, Автофан и оформление Android по строгому HTML-макету. |
+| [0.6](https://github.com/dzhelybaev/YaCucumber/tree/version/v0.6) | Расширенный Watchdog, Автофан, строгий HTML-макет и контурные значки навигации. |
 | [0.5](https://github.com/dzhelybaev/YaCucumber/tree/version/v0.5) | Добавление команд из APK, подтверждение выключения и обновление агента с GitHub. |
 | [0.4](https://github.com/dzhelybaev/YaCucumber/tree/version/v0.4) | Очередь команд с ответами, SSH-консоль, сетка GPU и сценарий USB-образа. |
 | [0.3](https://github.com/dzhelybaev/YaCucumber/tree/version/v0.3) | Экран рига, полётные листы, кошельки, тюнинг NVIDIA и исправление HTTP 302. |

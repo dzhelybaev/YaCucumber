@@ -38,11 +38,17 @@ button,input,select,textarea{border-radius:4px}button{min-height:36px;padding:6p
 dialog{border-radius:8px}.dialog-head,.dialog-foot{background:var(--surface-dark)}.dialog-foot{align-items:stretch}.dialog-foot button{min-height:44px}
 .settings-version{display:grid;gap:4px;text-align:center;color:var(--muted);font-size:12px;padding:14px 0 6px}
 .settings-version strong{color:var(--text)}
+.nav-icon{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.bar button{display:inline-flex;align-items:center;justify-content:center;gap:4px}
+.bar #back .nav-icon{width:18px;height:18px}
+.tabs button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:7px 4px;color:var(--text)}
+.tabs button[aria-current=page]{color:var(--accent)}
+[hidden]{display:none!important}
 </style>
 <div class="app">
-<header><div class="bar"><button data-page="rigs" id="back">‹ Риги</button><strong>YaCucumber</strong><button data-page="settings" aria-label="Настройки" title="Настройки">⚙</button><button data-panel="refresh" aria-label="Обновить статус" title="Обновить статус">↻</button></div></header>
+<header><div class="bar"><button data-page="rigs" id="back"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14,5 L7,12 L14,19"/></svg><span>Риги</span></button><strong>YaCucumber</strong><button data-page="settings" aria-label="Настройки" title="Настройки"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3,7 H7 M13,7 H21 M3,17 H12 M18,17 H21 M7,7 A3,3 0 1,0 13,7 A3,3 0 1,0 7,7 M12,17 A3,3 0 1,0 18,17 A3,3 0 1,0 12,17"/></svg></button><button data-panel="refresh" aria-label="Обновить статус" title="Обновить статус"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20,6 V11 H15 M20,11 A8,8 0 1,0 19,17"/></svg></button></div></header>
 <main id="main"></main>
-<nav class="tabs" aria-label="Риг"><button data-page="cards">Карты</button><button data-page="sheets">Листы</button><button data-page="actions">Действия</button></nav>
+<nav class="tabs" aria-label="Риг"><button data-page="cards"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3,6 H21 V18 H3 Z M8,18 V21 M16,18 V21 M9,11 A3,3 0 1,0 15,11 A3,3 0 1,0 9,11"/></svg><span>Карты</span></button><button data-page="sheets"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3,6 H10 L12,8 H21 V19 H3 Z"/></svg><span>Листы</span></button><button data-page="actions"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3,12 H7 L10,5 L14,19 L17,12 H21"/></svg><span>Действия</span></button></nav>
 </div>
 <dialog id="dialog"><form method="dialog"><div class="dialog-head"><h2 id="dialog-title"></h2><button value="close" aria-label="Закрыть">×</button></div><div id="dialog-body" class="dialog-body"></div><div id="dialog-foot" class="dialog-foot"></div></form></dialog>
 <script>

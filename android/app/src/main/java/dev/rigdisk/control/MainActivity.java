@@ -83,7 +83,9 @@ public class MainActivity extends Activity {
         toolbar.setGravity(android.view.Gravity.CENTER_VERTICAL);
         toolbar.setPadding(dp(12), dp(8), dp(12), dp(8));
         layout.addView(toolbar);
-        backToRigs = compactButton("‹ Риги", false);
+        backToRigs = compactButton("Риги", false);
+        backToRigs.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                navigationIcon(R.drawable.nav_back, backToRigs.getCurrentTextColor(), 18), null, null, null);
         backToRigs.setOnClickListener(view -> {
             closeSettings();
             selectedRig = null;
@@ -96,13 +98,13 @@ public class MainActivity extends Activity {
         screenTitle.setTypeface(null, android.graphics.Typeface.BOLD);
         screenTitle.setPadding(dp(8), 0, dp(8), 0);
         toolbar.addView(screenTitle, new LinearLayout.LayoutParams(0, -2, 1));
-        Button settings = compactButton("⚙", false);
+        Button settings = toolbarIconButton(R.drawable.nav_settings);
         settings.setContentDescription("Настройки");
         settings.setOnClickListener(view -> {
             if (!busy && settingsPage == null) showSettings();
         });
         toolbar.addView(settings, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        refresh = compactButton("↻", false);
+        refresh = toolbarIconButton(R.drawable.nav_refresh);
         refresh.setContentDescription("Обновить");
         refresh.setOnClickListener(view -> load());
         LinearLayout.LayoutParams refreshSize = new LinearLayout.LayoutParams(dp(44), dp(44));
@@ -545,6 +547,7 @@ public class MainActivity extends Activity {
         }
 
         String[] sections = {"Карты", "Листы", "Действия"};
+        int[] icons = {R.drawable.nav_cards, R.drawable.nav_sheets, R.drawable.nav_actions};
         for (int i = 0; i < sections.length; i++) {
             int index = i;
             boolean active = section == index;
@@ -555,10 +558,16 @@ public class MainActivity extends Activity {
             cell.addView(indicator, new LinearLayout.LayoutParams(-1, dp(2)));
             Button tab = new Button(this, null, android.R.attr.borderlessButtonStyle);
             tab.setText(sections[i]);
-            tab.setTextColor(active ? accentColor() : mutedColor());
+            int color = active ? accentColor() : (darkTheme ? 0xFFE0E0E0 : 0xFF192C21);
+            tab.setAllCaps(false);
+            tab.setTextColor(color);
             tab.setTextSize(12);
+            tab.setGravity(android.view.Gravity.CENTER);
+            tab.setPadding(0, dp(7), 0, dp(7));
+            tab.setCompoundDrawablePadding(dp(4));
+            tab.setCompoundDrawables(null, navigationIcon(icons[i], color, 24), null, null);
             tab.setSelected(active);
-            cell.addView(tab, new LinearLayout.LayoutParams(-1, dp(48)));
+            cell.addView(tab, new LinearLayout.LayoutParams(-1, -2));
             rigTabs.addView(cell, new LinearLayout.LayoutParams(0, -2, 1));
             tab.setOnClickListener(view -> {
                 section = index;
@@ -592,6 +601,21 @@ public class MainActivity extends Activity {
         background.setCornerRadius(dp(radius));
         background.setStroke(dp(1), darkTheme ? 0xFF4A4A4A : 0xFFC6D6CA);
         return background;
+    }
+
+    private android.graphics.drawable.Drawable navigationIcon(int resource, int color, int size) {
+        var icon = getDrawable(resource).mutate();
+        icon.setTint(color);
+        icon.setBounds(0, 0, dp(size), dp(size));
+        return icon;
+    }
+
+    private Button toolbarIconButton(int resource) {
+        Button button = compactButton("", false);
+        button.setGravity(android.view.Gravity.CENTER);
+        button.setPadding(0, dp(10), 0, dp(10));
+        button.setCompoundDrawables(null, navigationIcon(resource, button.getCurrentTextColor(), 24), null, null);
+        return button;
     }
 
     private Button compactButton(String text, boolean active) {
