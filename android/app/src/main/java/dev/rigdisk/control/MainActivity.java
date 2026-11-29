@@ -249,6 +249,15 @@ public class MainActivity extends Activity {
                 });
             });
         });
+        String buildDate = android.text.format.DateFormat.getMediumDateFormat(this)
+                .format(new java.util.Date(BuildConfig.BUILD_TIME_MS));
+        String buildTime = android.text.format.DateFormat.getTimeFormat(this)
+                .format(new java.util.Date(BuildConfig.BUILD_TIME_MS));
+        TextView version = label("v" + BuildConfig.VERSION_NAME + "\nСборка · " + buildDate + " · " + buildTime, 12);
+        version.setGravity(android.view.Gravity.CENTER);
+        version.setTextColor(darkTheme ? 0xFFB0B0B0 : 0xFF486050);
+        version.setPadding(0, dp(18), 0, dp(8));
+        form.addView(version, new LinearLayout.LayoutParams(-1, -2));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(form);
         settingsDialog = new AlertDialog.Builder(this).setTitle("Настройки").setView(scroll)
@@ -473,7 +482,7 @@ public class MainActivity extends Activity {
         button.setPadding(dp(3), dp(4), dp(3), dp(4));
         button.setTextColor(active ? 0xFF1A1A1A : (darkTheme ? 0xFFE0E0E0 : 0xFF173627));
         var surface = panelSurface(active ? 0xFF7ECF7E :
-                (darkTheme ? 0xFF404040 : 0xFFE1EEE1), 8);
+                (darkTheme ? 0xFF404040 : 0xFFF0F5F0), 4);
         button.setBackground(new android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(0x263F7050), surface, null));
         return button;
@@ -1505,16 +1514,16 @@ public class MainActivity extends Activity {
 
     private void showAgentUpdate(String id, String name) {
         LinearLayout form = editorForm();
-        EditText version = editorField(form, "Версия агента, например v0.5", 14);
+        EditText version = editorField(form, "Версия агента, например v0.6", 14);
         version.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        version.setText("v0.5");
+        version.setText("v" + BuildConfig.VERSION_NAME);
         version.setSelectAllOnFocus(true);
         form.addView(label("Риг скачает агент из ветки выбранной версии на GitHub.", 14));
         AlertDialog dialog = editor("Обновить агент · " + name, form, "Обновить");
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String value = version.getText().toString().trim();
             if (!value.matches("v[0-9]{1,6}\\.[0-9]{1,6}")) {
-                version.setError("Введите версию в формате v0.5.");
+                version.setError("Введите версию в формате v0.6.");
                 return;
             }
             dialog.dismiss();

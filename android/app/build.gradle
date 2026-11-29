@@ -9,8 +9,13 @@ android {
         applicationId 'dev.rigdisk.control'
         minSdk 26
         targetSdk 36
-        versionCode 5
-        versionName '0.5'
+        versionCode 6
+        versionName '0.6'
+        buildConfigField "long", "BUILD_TIME_MS", System.currentTimeMillis().toString() + "L"
+    }
+
+    buildFeatures {
+        buildConfig true
     }
 
     compileOptions {
