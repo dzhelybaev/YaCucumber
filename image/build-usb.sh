@@ -91,9 +91,9 @@ run apt-get install -y --no-install-recommends \
     libgl1-mesa-dri mesa-vulkan-drivers mesa-opencl-icd
 
 if [[ $profile == open ]]; then
-    version=595.91.07
+    version=610.43.03
     installer=NVIDIA-Linux-x86_64-$version.run
-    checksum=ca23c88dd24b07a191644e1e11cfb7bcdd7537305749af40f980018b095e6313
+    checksum=45e2d4c134a23c35e50f253a4aa63e7e5e8d17e3d185d4a07c8a58e9612ed392
     run apt-get install -y --no-install-recommends linux-headers-amd64 gcc make binutils dkms libglvnd0
     # The image has a fresh kernel. Build for that kernel without loading modules on the host.
     kernels=("$root"/boot/vmlinuz-*)

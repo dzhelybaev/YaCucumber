@@ -37,12 +37,11 @@ public class MainActivity extends Activity {
     private static final String NVIDIA_UPDATE_COMMAND = "nvidia-driver-update";
     private static final String NVIDIA_LINUX_DOWNLOADS = "https://download.nvidia.com/XFree86/Linux-x86_64/";
     private static final String[] MAINTENANCE_PROFILES = {
-            "diagnostics", "wifi", "time", "amd", "nvidia-open", "nvidia-legacy", "ssh-start", "ssh-stop"
+            "diagnostics", "wifi", "time", "ssh-start", "ssh-stop"
     };
     private static final String[] MAINTENANCE_LABELS = {
             "Диагностика рига", "Установить Wi-Fi и прошивки", "Включить синхронизацию времени",
-            "Установить пакеты AMD", "Установить NVIDIA (открытый модуль)",
-            "Установить NVIDIA (проприетарный модуль)", "Запустить SSH на риге",
+            "Запустить SSH на риге",
             "Остановить SSH на риге"
     };
 
@@ -527,9 +526,7 @@ public class MainActivity extends Activity {
                         rig.optBoolean("nvidia_runfile_auto_checksum"), rig.optBoolean("amd_driver_check_supported")));
         settingsButton(cards, "Команда через Яндекс Диск").setOnClickListener(view ->
                 showDiskCommand(id, name, rig.optJSONArray("disk_commands"),
-                        rig.optJSONArray("disk_command_targets"),
-                        online(rig) && rig.optBoolean("nvidia_runfile_auto_checksum"),
-                        rig.optBoolean("amd_driver_check_supported")));
+                        rig.optJSONArray("disk_command_targets")));
         settingsButton(cards, "SSH · Выполнить команду").setOnClickListener(view ->
                 startActivity(new android.content.Intent(this, SshActivity.class)
                         .putExtra("rig", id).putExtra("name", name).putExtra("dark", darkTheme)));
@@ -1177,8 +1174,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Отмена", null).setPositiveButton(action, null).show();
     }
 
-    private void showDiskCommand(String id, String name, JSONArray available, JSONArray targets,
-                                 boolean canInstallNvidia, boolean canCheckAmd) {
+    private void showDiskCommand(String id, String name, JSONArray available, JSONArray targets) {
         if (busy || disk == null) return;
         LinearLayout form = editorForm();
         String last = preferences.getString("disk-command-" + id, "");
@@ -1200,8 +1196,6 @@ public class MainActivity extends Activity {
         input.setSaveEnabled(false);
         form.addView(label("Доступные команды", 14));
         java.util.Set<String> allowed = new java.util.HashSet<>();
-        settingsButton(form, NVIDIA_UPDATE_COMMAND).setOnClickListener(view -> input.setText(NVIDIA_UPDATE_COMMAND));
-        settingsButton(form, AMD_UPDATE_COMMAND).setOnClickListener(view -> input.setText(AMD_UPDATE_COMMAND));
         for (int i = 0; available != null && i < available.length(); i++) {
             String value = available.optString(i);
             if (value.isEmpty() || !allowed.add(value)) continue;
@@ -1209,19 +1203,6 @@ public class MainActivity extends Activity {
         }
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String value = input.getText().toString().trim();
-            if (NVIDIA_UPDATE_COMMAND.equals(value)) {
-                findLatestNvidia(dialog, input, id, name, canInstallNvidia);
-                return;
-            }
-            if (AMD_UPDATE_COMMAND.equals(value)) {
-                if (!canCheckAmd) {
-                    input.setError("Для проверки версий AMD нужен обновлённый агент.");
-                    return;
-                }
-                dialog.dismiss();
-                sendMaintenance(id, name, "amd-driver-check");
-                return;
-            }
             if (!allowed.contains(value)) {
                 input.setError("Выберите команду, разрешённую на этом риге.");
                 return;
@@ -1315,13 +1296,6 @@ public class MainActivity extends Activity {
                 readMaintenance(id, name, last);
             });
         }
-        String lastDriver = preferences.getString("nvidia-driver-" + id, "");
-        if (!lastDriver.isEmpty()) {
-            settingsButton(form, "Ответ установки NVIDIA").setOnClickListener(view -> {
-                dialog.dismiss();
-                readMaintenance(id, name, lastDriver);
-            });
-        }
         if (runfileSupported || amdDriverCheckSupported) {
             Button driver = settingsButton(form, "Обновить драйвер по ссылке");
             driver.setEnabled(online && (runfileAutoChecksum || amdDriverCheckSupported));
@@ -1351,9 +1325,6 @@ public class MainActivity extends Activity {
             button.setOnClickListener(view -> {
                 dialog.dismiss();
                 String details = "Риг " + name + " · " + id.substring(0, 8);
-                if (profile.startsWith("nvidia-")) {
-                    details += "\n\nНужен настроенный репозиторий NVIDIA для Debian 13.";
-                }
                 new AlertDialog.Builder(this).setTitle(title).setView(selectableMessage(details))
                         .setNegativeButton("Отмена", null)
                         .setPositiveButton("Отправить", (confirmation, which) ->
@@ -1501,9 +1472,8 @@ public class MainActivity extends Activity {
         network.execute(() -> {
             try {
                 client.send(id, "maintenance", commandId, payload.put("profile", profile));
-                String key = (profile.startsWith("disk:") || "add-command".equals(profile) || "amd-driver-check".equals(profile)) ? "disk-command-" : "maintenance-";
+                String key = (profile.startsWith("disk:") || "add-command".equals(profile)) ? "disk-command-" : "maintenance-";
                 SharedPreferences.Editor saved = preferences.edit().putString(key + id, commandId);
-                if ("nvidia-runfile".equals(profile)) saved.putString("nvidia-driver-" + id, commandId);
                 if ("miner-log".equals(profile)) saved.putString("miner-log-result-" + id, commandId);
                 saved.apply();
                 runOnUiThread(() -> {
