@@ -763,12 +763,8 @@ def nvidia_published_checksum(opener, url):
 
 
 def nvidia_install_preflight():
-    devices = pathlib.Path("/sys/bus/pci/devices")
-    if platform.machine() != "x86_64" or not any(
-            system_text(device / "vendor") == "0x10de"
-            and system_text(device / "class").startswith("0x03")
-            for device in devices.glob("*")):
-        raise ValueError("Для установки нужен риг x86-64 с видеокартой NVIDIA.")
+    if platform.machine() != "x86_64":
+        raise ValueError("Для этого установщика NVIDIA нужна архитектура x86-64.")
     if pathlib.Path("/sys/module/nouveau").exists():
         raise ValueError("Загружен nouveau. Подготовьте риг для установки NVIDIA.")
     for secure_boot in pathlib.Path("/sys/firmware/efi/efivars").glob("SecureBoot-*"):
@@ -963,6 +959,11 @@ def run_maintenance(command_id):
             steps = (args,)
         elif profile == "diagnostics":
             steps = DIAGNOSTICS
+        elif profile == "amd-driver-check":
+            steps = (
+                ["/usr/bin/apt-get", "-o", "APT::Update::Error-Mode=any", "update"],
+                ["/usr/bin/apt-cache", "policy", *MAINTENANCE_PACKAGES["amd"]],
+            )
         elif profile in MAINTENANCE_SERVICES:
             steps = MAINTENANCE_SERVICES[profile]
         else:
@@ -1104,7 +1105,7 @@ def command(disk, rig_id, folder, name):
                 disk.delete(path)
                 return
         if MAINTENANCE_UNIT.is_file() and isinstance(profile, str) and (
-                profile == "diagnostics" or profile in MAINTENANCE_PACKAGES
+                profile in ("diagnostics", "amd-driver-check") or profile in MAINTENANCE_PACKAGES
                 or profile in MAINTENANCE_SERVICES
                 or AGENT_UPDATE_PROFILE.fullmatch(profile)
                 or (profile.startswith("disk:") and DISK_COMMAND_NAME.fullmatch(profile[5:]))):
@@ -1185,6 +1186,7 @@ def main():
                 "nvidia_runfile_supported": MAINTENANCE_UNIT.is_file(),
                 "nvidia_runfile_auto_checksum": MAINTENANCE_UNIT.is_file(),
                 "miner_log_supported": MAINTENANCE_UNIT.is_file(),
+                "amd_driver_check_supported": MAINTENANCE_UNIT.is_file(),
                 "disk_commands": sorted(disk_commands()) if MAINTENANCE_UNIT.is_file() else [],
                 "disk_command_targets": sorted(set(local_disk_commands()) | {"poweroff"})
                 if MAINTENANCE_UNIT.is_file() else [],

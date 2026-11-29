@@ -33,6 +33,7 @@ import java.util.concurrent.Executors;
 import javax.net.ssl.HttpsURLConnection;
 
 public class MainActivity extends Activity {
+    private static final String AMD_UPDATE_COMMAND = "amd-driver-update";
     private static final String NVIDIA_UPDATE_COMMAND = "nvidia-driver-update";
     private static final String NVIDIA_LINUX_DOWNLOADS = "https://download.nvidia.com/XFree86/Linux-x86_64/";
     private static final String[] MAINTENANCE_PROFILES = {
@@ -523,11 +524,12 @@ public class MainActivity extends Activity {
                 showMaintenance(id, name, online(rig), rig.optBoolean("maintenance_supported"),
                         rig.optBoolean("ssh_service_supported"), rig.optString("agent_digest"),
                         rig.optBoolean("agent_github_update_supported"), rig.optBoolean("nvidia_runfile_supported"),
-                        rig.optBoolean("nvidia_runfile_auto_checksum")));
+                        rig.optBoolean("nvidia_runfile_auto_checksum"), rig.optBoolean("amd_driver_check_supported")));
         settingsButton(cards, "Команда через Яндекс Диск").setOnClickListener(view ->
                 showDiskCommand(id, name, rig.optJSONArray("disk_commands"),
                         rig.optJSONArray("disk_command_targets"),
-                        online(rig) && rig.optBoolean("nvidia_runfile_auto_checksum")));
+                        online(rig) && rig.optBoolean("nvidia_runfile_auto_checksum"),
+                        rig.optBoolean("amd_driver_check_supported")));
         settingsButton(cards, "SSH · Выполнить команду").setOnClickListener(view ->
                 startActivity(new android.content.Intent(this, SshActivity.class)
                         .putExtra("rig", id).putExtra("name", name).putExtra("dark", darkTheme)));
@@ -1176,7 +1178,7 @@ public class MainActivity extends Activity {
     }
 
     private void showDiskCommand(String id, String name, JSONArray available, JSONArray targets,
-                                 boolean canInstallNvidia) {
+                                 boolean canInstallNvidia, boolean canCheckAmd) {
         if (busy || disk == null) return;
         LinearLayout form = editorForm();
         String last = preferences.getString("disk-command-" + id, "");
@@ -1199,6 +1201,7 @@ public class MainActivity extends Activity {
         form.addView(label("Доступные команды", 14));
         java.util.Set<String> allowed = new java.util.HashSet<>();
         settingsButton(form, NVIDIA_UPDATE_COMMAND).setOnClickListener(view -> input.setText(NVIDIA_UPDATE_COMMAND));
+        settingsButton(form, AMD_UPDATE_COMMAND).setOnClickListener(view -> input.setText(AMD_UPDATE_COMMAND));
         for (int i = 0; available != null && i < available.length(); i++) {
             String value = available.optString(i);
             if (value.isEmpty() || !allowed.add(value)) continue;
@@ -1208,6 +1211,15 @@ public class MainActivity extends Activity {
             String value = input.getText().toString().trim();
             if (NVIDIA_UPDATE_COMMAND.equals(value)) {
                 findLatestNvidia(dialog, input, id, name, canInstallNvidia);
+                return;
+            }
+            if (AMD_UPDATE_COMMAND.equals(value)) {
+                if (!canCheckAmd) {
+                    input.setError("Для проверки версий AMD нужен обновлённый агент.");
+                    return;
+                }
+                dialog.dismiss();
+                sendMaintenance(id, name, "amd-driver-check");
                 return;
             }
             if (!allowed.contains(value)) {
@@ -1282,7 +1294,7 @@ public class MainActivity extends Activity {
 
     private void showMaintenance(String id, String name, boolean online, boolean supported,
                                  boolean sshServiceSupported, String agentDigest, boolean agentUpdateSupported,
-                                 boolean runfileSupported, boolean runfileAutoChecksum) {
+                                 boolean runfileSupported, boolean runfileAutoChecksum, boolean amdDriverCheckSupported) {
         if (busy || disk == null) return;
         String key = "maintenance-" + id;
         String last = preferences.getString(key, "");
@@ -1310,15 +1322,15 @@ public class MainActivity extends Activity {
                 readMaintenance(id, name, lastDriver);
             });
         }
-        if (runfileSupported) {
-            Button driver = settingsButton(form, "Установить NVIDIA по ссылке");
-            driver.setEnabled(online && runfileAutoChecksum);
-            if (!runfileAutoChecksum) {
-                form.addView(label("Обновите агент для установки NVIDIA по ссылке.", 14));
+        if (runfileSupported || amdDriverCheckSupported) {
+            Button driver = settingsButton(form, "Обновить драйвер по ссылке");
+            driver.setEnabled(online && (runfileAutoChecksum || amdDriverCheckSupported));
+            if (!runfileAutoChecksum && !amdDriverCheckSupported) {
+                form.addView(label("Обновите агент для установки драйверов по ссылке.", 14));
             }
             driver.setOnClickListener(view -> {
                 dialog.dismiss();
-                showNvidiaInstaller(id, name);
+                showDriverUpdate(id, name, runfileAutoChecksum, amdDriverCheckSupported);
             });
         }
         if (!agentDigest.isEmpty()) {
@@ -1352,24 +1364,42 @@ public class MainActivity extends Activity {
         dialog.show();
     }
 
-    private void showNvidiaInstaller(String id, String name) {
+    private void showDriverUpdate(String id, String name, boolean canInstallNvidia, boolean canCheckAmd) {
         LinearLayout form = editorForm();
-        form.addView(label("Введите nvidia-driver-update для поиска свежего драйвера или вставьте официальный HTTPS-адрес .run для Linux x86-64.", 14));
-        EditText url = editorField(form, "HTTPS-ссылка на установщик", 512);
+        form.addView(label("NVIDIA · официальный .run для Linux x86-64 или nvidia-driver-update", 14));
+        form.addView(label("AMD · каталог Radeon, страница пакета Debian 13 или amd-driver-update. Версии для установки проверяются через APT на риге.", 14));
+        EditText url = editorField(form, "Ссылка или команда", 512);
         url.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         form.addView(label("Перед запуском остановите майнер. После установки перезагрузите риг вручную.", 14));
-        AlertDialog dialog = editor("Установить NVIDIA · " + name, form, "Отправить задание");
+        AlertDialog dialog = editor("Обновить драйвер · " + name, form, "Продолжить");
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String value = url.getText().toString().trim();
+            String amdLink = value.replaceFirst("^amd-driver-update\\s+", "").trim();
+            if (AMD_UPDATE_COMMAND.equals(value)
+                    || amdLink.matches("https://repo\\.radeon\\.com/amdgpu/?")
+                    || amdLink.matches("https://packages\\.debian\\.org/trixie/"
+                            + "(?:firmware-amd-graphics|mesa-vulkan-drivers|mesa-opencl-icd)/?")) {
+                if (!canCheckAmd) {
+                    url.setError("Для проверки пакетов AMD обновите агент.");
+                    return;
+                }
+                dialog.dismiss();
+                sendMaintenance(id, name, "amd-driver-check");
+                return;
+            }
             if (NVIDIA_UPDATE_COMMAND.equals(value)) {
-                findLatestNvidia(dialog, url, id, name, true);
+                findLatestNvidia(dialog, url, id, name, canInstallNvidia);
                 return;
             }
             String link = value.replaceFirst("^nvidia-driver-update\\s+", "").trim();
             if (!link.matches("https://(?:download|[a-z]{2}\\.download)\\.nvidia\\.com/"
                     + "XFree86/Linux-x86_64/([0-9]{3}\\.[0-9]{2}\\.[0-9]{2})/"
                     + "NVIDIA-Linux-x86_64-\\1\\.run")) {
-                url.setError("Вставьте полный HTTPS-адрес .run с сайта NVIDIA. Версия в пути и имени файла должна совпадать.");
+                url.setError("Укажите ссылку на NVIDIA .run, каталог AMD или страницу поддерживаемого пакета Debian 13.");
+                return;
+            }
+            if (!canInstallNvidia) {
+                url.setError("Для установки NVIDIA по ссылке обновите агент.");
                 return;
             }
             dialog.dismiss();
@@ -1471,7 +1501,7 @@ public class MainActivity extends Activity {
         network.execute(() -> {
             try {
                 client.send(id, "maintenance", commandId, payload.put("profile", profile));
-                String key = (profile.startsWith("disk:") || "add-command".equals(profile)) ? "disk-command-" : "maintenance-";
+                String key = (profile.startsWith("disk:") || "add-command".equals(profile) || "amd-driver-check".equals(profile)) ? "disk-command-" : "maintenance-";
                 SharedPreferences.Editor saved = preferences.edit().putString(key + id, commandId);
                 if ("nvidia-runfile".equals(profile)) saved.putString("nvidia-driver-" + id, commandId);
                 if ("miner-log".equals(profile)) saved.putString("miner-log-result-" + id, commandId);
@@ -1480,7 +1510,7 @@ public class MainActivity extends Activity {
                     if (isDestroyed() || isFinishing()) return;
                     setBusy(false);
                     showMaintenanceResult(id, name, commandId,
-                            "Команда отправлена. Риг заберёт её при следующем обмене.");
+                            "Команда отправлена. Риг заберёт её при следующем обмене.", false);
                 });
             } catch (Exception error) {
                 showError(error);
@@ -1495,12 +1525,15 @@ public class MainActivity extends Activity {
         network.execute(() -> {
             try {
                 String content;
+                boolean amdVersionsReady = false;
                 try {
                     JSONObject result = client.read(Disk.RIGS + "/" + id
                             + "/maintenance-results/" + commandId + ".json");
                     if (!commandId.equals(result.getString("id"))) {
                         throw new JSONException("Ответ для другой команды");
                     }
+                    amdVersionsReady = "amd-driver-check".equals(result.optString("profile"))
+                            && "done".equals(result.optString("status"));
                     String status = switch (result.optString("status")) {
                         case "accepted" -> "Команда принята";
                         case "queued" -> "Риг получил команду";
@@ -1520,10 +1553,11 @@ public class MainActivity extends Activity {
                             + "Ответ хранится сутки после завершения.";
                 }
                 String answer = content;
+                boolean offerInstall = amdVersionsReady;
                 runOnUiThread(() -> {
                     if (isDestroyed() || isFinishing()) return;
                     setBusy(false);
-                    showMaintenanceResult(id, name, commandId, answer);
+                    showMaintenanceResult(id, name, commandId, answer, offerInstall);
                 });
             } catch (Exception error) {
                 showError(error);
@@ -1531,7 +1565,8 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void showMaintenanceResult(String id, String name, String commandId, String content) {
+    private void showMaintenanceResult(String id, String name, String commandId, String content,
+                                       boolean offerAmdInstall) {
         ScrollView scroll = new ScrollView(this);
         TextView output = label(content, 14);
         output.setTypeface(android.graphics.Typeface.MONOSPACE);
@@ -1543,8 +1578,11 @@ public class MainActivity extends Activity {
                 .setView(scroll)
                 .setNegativeButton("Закрыть", null)
                 .setNeutralButton("Копировать", null)
-                .setPositiveButton("Проверить ответ", (answerDialog, which) ->
-                        readMaintenance(id, name, commandId))
+                .setPositiveButton(offerAmdInstall ? "Установить пакеты AMD" : "Проверить ответ",
+                        (answerDialog, which) -> {
+                            if (offerAmdInstall) sendMaintenance(id, name, "amd");
+                            else readMaintenance(id, name, commandId);
+                        })
                 .show();
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> copyText("Ответ рига", content));
     }
