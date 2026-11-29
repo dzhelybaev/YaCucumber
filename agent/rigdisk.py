@@ -64,7 +64,10 @@ AGENT_UPDATE_URL = "https://raw.githubusercontent.com/dzhelybaev/YaCucumber/refs
 AGENT_UPDATE_PROFILE = re.compile(r"agent-update-github:(v[0-9]{1,6}\.[0-9]{1,6})")
 UPDATE_DIGEST = re.compile(r"[0-9a-f]{64}")
 DISK_COMMANDS_FILE = pathlib.Path("/etc/rigdisk/disk-commands.json")
+INSTALL_IPROUTE2 = ["/usr/bin/apt-get", "-o", "DPkg::Lock::Timeout=30", "install", "-y", "iproute2"]
+APT_UPDATE = ["/usr/bin/apt-get", "-o", "APT::Update::Error-Mode=any", "update"]
 DISK_COMMANDS = {
+    "apt install iproute2": INSTALL_IPROUTE2,
     "uname -r": ["/usr/bin/uname", "-r"],
     "ip -br addr": ["/usr/sbin/ip", "-br", "addr"],
     "df -h": ["/usr/bin/df", "-h"],
@@ -328,6 +331,46 @@ def publish_system_inventory(disk, rig, boot_id):
     disk.write(path, {"boot_id": boot_id, "inventory": system_inventory()})
 
 
+def network_addresses():
+    addresses = []
+    try:
+        interfaces = json.loads(system_command("ip", "-j", "address", "show", "up", "scope", "global"))
+        for entry in interfaces:
+            ips = [item["local"] for item in entry.get("addr_info", [])
+                   if item.get("scope") == "global" and "local" in item]
+            if ips:
+                addresses.append({"name": entry.get("ifname"), "ips": ips[:8],
+                                  "mac": entry.get("address")})
+    except (ValueError, TypeError):
+        pass
+    if addresses:
+        return addresses[:12]
+
+    output = system_command("nmcli", "-t", "-e", "no", "-f",
+                            "GENERAL.DEVICE,GENERAL.HWADDR,IP4.ADDRESS,IP6.ADDRESS",
+                            "device", "show")
+    interface = None
+    for line in output.splitlines():
+        key, _, value = line.partition(":")
+        if key == "GENERAL.DEVICE":
+            interface = None if not value or value == "lo" else {
+                "name": value, "ips": [], "mac": None}
+            if interface is not None:
+                addresses.append(interface)
+        elif interface is not None and key == "GENERAL.HWADDR":
+            if re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", value):
+                interface["mac"] = value
+        elif interface is not None and key.startswith(("IP4.ADDRESS", "IP6.ADDRESS")):
+            try:
+                address = ipaddress.ip_interface(value).ip
+            except ValueError:
+                continue
+            if not (address.is_loopback or address.is_link_local or address.is_unspecified):
+                if len(interface["ips"]) < 8:
+                    interface["ips"].append(str(address))
+    return [entry for entry in addresses if entry["ips"]][:12]
+
+
 def system_status():
     memory = {}
     for line in system_text("/proc/meminfo").splitlines():
@@ -350,24 +393,13 @@ def system_status():
             except ValueError:
                 continue
 
-    addresses = []
-    try:
-        interfaces = json.loads(system_command("ip", "-j", "address", "show", "up", "scope", "global"))
-        for entry in interfaces:
-            ips = [item["local"] for item in entry.get("addr_info", [])
-                   if item.get("scope") == "global" and "local" in item]
-            if ips:
-                addresses.append({"name": entry.get("ifname"), "ips": ips[:8],
-                                  "mac": entry.get("address")})
-    except (ValueError, TypeError):
-        pass
     usage = shutil.disk_usage("/")
     return {
         "cpu_temp_c": max(cpu_temps, default=None),
         "load": os.getloadavg(), "memory_total": memory.get("MemTotal"),
         "memory_available": memory.get("MemAvailable"),
         "storage": {"free": usage.free, "total": usage.total},
-        "network": addresses[:12],
+        "network": network_addresses(),
     }
 
 
@@ -1328,19 +1360,19 @@ def run_maintenance(command_id):
             if args is None:
                 maintenance_result(path, "failed", "Команда больше не разрешена на риге.")
                 return
-            steps = (args,)
+            steps = (APT_UPDATE, args) if args == INSTALL_IPROUTE2 else (args,)
         elif profile == "diagnostics":
             steps = DIAGNOSTICS
         elif profile == "amd-driver-check":
             steps = (
-                ["/usr/bin/apt-get", "-o", "APT::Update::Error-Mode=any", "update"],
+                APT_UPDATE,
                 ["/usr/bin/apt-cache", "policy", *MAINTENANCE_PACKAGES["amd"]],
             )
         elif profile in MAINTENANCE_SERVICES:
             steps = MAINTENANCE_SERVICES[profile]
         else:
             steps = (
-                ["/usr/bin/apt-get", "-o", "APT::Update::Error-Mode=any", "update"],
+                APT_UPDATE,
                 install + MAINTENANCE_PACKAGES[profile],
             )
         if profile == "time":

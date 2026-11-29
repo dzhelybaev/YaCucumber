@@ -8,6 +8,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import time
 import urllib.request
 import uuid
 
@@ -31,6 +32,7 @@ apt-get update
 apt-get install -y --no-install-recommends debootstrap parted dosfstools e2fsprogs util-linux curl ca-certificates
 cd /mnt/work/project
 YACUCUMBER_SIZE_GIB=IMAGE_GIB NVIDIA_PROFILE=PROFILE bash image/build-usb.sh /mnt/work/yacucumber.img
+echo "[87% этапов] Копирование образа из гостевой Debian"
 cp --sparse=always /mnt/work/yacucumber.img /mnt/host/yacucumber.img
 sync
 touch /mnt/host/complete
@@ -40,6 +42,39 @@ sync
 
 def run(*args):
     subprocess.run(args, check=True)
+
+
+def qemu_cpu_seconds(pid):
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def run_qemu(*args):
+    started = time.monotonic()
+    with subprocess.Popen(args) as guest:
+        previous_cpu = qemu_cpu_seconds(guest.pid)
+        try:
+            while True:
+                try:
+                    status = guest.wait(timeout=30)
+                    break
+                except subprocess.TimeoutExpired:
+                    minutes, seconds = divmod(int(time.monotonic() - started), 60)
+                    cpu = qemu_cpu_seconds(guest.pid)
+                    activity = ""
+                    if cpu is not None and previous_cpu is not None:
+                        activity = f", CPU за интервал: {cpu - previous_cpu:.1f} с"
+                    print(f"[QEMU] Запущен {minutes:02d}:{seconds:02d}{activity}", flush=True)
+                    previous_cpu = cpu
+        except KeyboardInterrupt:
+            guest.kill()
+            guest.wait()
+            raise
+    if status:
+        raise subprocess.CalledProcessError(status, args)
 
 
 def cloud_image(source, expected_hash, work):
@@ -126,7 +161,7 @@ def build(args):
         run("qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b", str(base), str(guest), "12G")
         run("qemu-img", "create", "-f", "qcow2", str(scratch), f"{args.size_gib + 4}G")
         seed = make_seed(work, args.nvidia_profile, args.size_gib)
-        run(
+        run_qemu(
             "qemu-system-x86_64", "-machine", f"accel={args.accel}", "-m", "3072", "-smp", str(args.cpus),
             "-display", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot",
             "-drive", f"file={guest},if=virtio,format=qcow2",
@@ -140,7 +175,7 @@ def build(args):
         result = share / "yacucumber.img"
         check_image(result, args.size_gib)
         os.link(result, output)
-    print(f"Образ сохранён в {output}")
+    print(f"[100% этапов] Образ сохранён в {output}")
 
 
 def main():

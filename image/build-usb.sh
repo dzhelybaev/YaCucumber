@@ -38,6 +38,7 @@ cleanup() {
     rm -rf -- "$work"
 }
 trap cleanup EXIT
+echo "[0% этапов] Разметка USB-образа"
 mkdir "$root"
 truncate -s "${size}G" "$work/disk.img"
 parted --script "$work/disk.img" \
@@ -58,8 +59,23 @@ mkfs.vfat -F 32 -n YACONFIG "${loop}p1"
 mkfs.vfat -F 32 -n YAEFI "${loop}p3"
 mkfs.ext4 -q -L YAROOT "${loop}p4"
 mount "${loop}p4" "$root"
-debootstrap --arch=amd64 --variant=minbase --components=main,contrib,non-free,non-free-firmware \
-    trixie "$root" https://deb.debian.org/debian
+bootstrap_debian() {
+    local attempt log="$work/bootstrap.log"
+    for attempt in 1 2 3; do
+        if LC_ALL=C debootstrap --arch=amd64 --variant=minbase \
+            --components=main,contrib,non-free,non-free-firmware \
+            trixie "$root" https://deb.debian.org/debian 2>&1 | tee "$log"; then
+            return 0
+        fi
+        if (( attempt == 3 )) || ! grep -q "^E: Couldn't download" "$log"; then
+            return 1
+        fi
+        echo "Debian package download failed (attempt $attempt/3). Retrying in 10 seconds." >&2
+        sleep 10
+    done
+}
+echo "[12% этапов] Установка базовой Debian"
+bootstrap_debian
 
 mkdir -p "$root"/{boot/efi,run/yaconfig,usr/local/lib/rigdisk,usr/local/sbin,etc/systemd/system}
 mount "${loop}p3" "$root/boot/efi"
@@ -86,20 +102,22 @@ cat >> "$root/etc/apt/sources.list" <<'SOURCES'
 deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
 deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
 SOURCES
+echo "[25% этапов] Установка ядра, пакетов и прошивок AMD"
 run apt-get update
 run apt-get install -y --no-install-recommends \
     linux-image-amd64 grub-pc-bin grub-efi-amd64-bin grub2-common initramfs-tools \
-    ca-certificates python3 sudo systemd-sysv network-manager wpasupplicant rfkill systemd-timesyncd \
+    ca-certificates python3 sudo systemd-sysv iproute2 network-manager wpasupplicant rfkill systemd-timesyncd \
     amd64-microcode intel-microcode firmware-amd-graphics firmware-intel-graphics \
     firmware-atheros firmware-ath9k-htc firmware-brcm80211 firmware-iwlwifi \
     firmware-libertas firmware-mediatek firmware-realtek firmware-zd1211 \
     libgl1-mesa-dri mesa-vulkan-drivers mesa-opencl-icd cloud-guest-utils
 
+echo "[37% этапов] Подготовка драйвера NVIDIA (профиль $profile)"
 if [[ $profile == open ]]; then
     version=610.43.03
     installer=NVIDIA-Linux-x86_64-$version.run
     checksum=45e2d4c134a23c35e50f253a4aa63e7e5e8d17e3d185d4a07c8a58e9612ed392
-    run apt-get install -y --no-install-recommends linux-headers-amd64 gcc make binutils dkms libglvnd0
+    run apt-get install -y --no-install-recommends linux-headers-amd64 libc6-dev gcc make binutils dkms libglvnd0
     # The image has a fresh kernel. Build for that kernel without loading modules on the host.
     kernels=("$root"/boot/vmlinuz-*)
     [[ ${#kernels[@]} == 1 && -f ${kernels[0]} ]]
@@ -111,6 +129,7 @@ if [[ $profile == open ]]; then
         echo "NVIDIA $version installer checksum mismatch." >&2
         exit 1
     fi
+    echo "[50% этапов] Установка NVIDIA и сборка модуля ядра"
     run setpriv --bounding-set=-sys_module /bin/sh "/tmp/$installer" --silent \
         --kernel-name="$kernel" --kernel-module-type=open --dkms --skip-module-load \
         --no-x-check --no-nouveau-check --no-install-compat32-libs
@@ -129,6 +148,7 @@ elif [[ $profile == legacy ]]; then
     run apt-get update
     # Install the pin before asking APT to resolve the driver metapackage.
     run apt-get install -y --no-install-recommends nvidia-driver-pinning-580
+    echo "[50% этапов] Установка NVIDIA и сборка модуля ядра"
     run apt-get install -y --no-install-recommends linux-headers-amd64 cuda-drivers
     kernels=("$root"/lib/modules/*/modules.dep)
     for modules in "${kernels[@]}"; do
@@ -138,6 +158,7 @@ elif [[ $profile == legacy ]]; then
     [[ -x $root/usr/bin/nvidia-smi ]]
 fi
 
+echo "[62% этапов] Настройка YaCucumber"
 install -m 0644 "$here/../agent/rigdisk.py" "$root/usr/local/lib/rigdisk/rigdisk.py"
 install -m 0755 "$here"/{rigdisk-configure,usb-first-boot.sh,usb-grow-root.sh} "$root/usr/local/sbin/"
 install -m 0755 "$here/provision-token.sh" "$root/usr/local/lib/rigdisk/provision-token.sh"
@@ -146,6 +167,7 @@ run useradd --create-home --groups sudo --shell /bin/bash rig
 run systemctl enable NetworkManager.service systemd-timesyncd.service rigdisk.service \
     yacucumber-token.service yacucumber-setup.service yacucumber-grow-root.service
 printf '\nGRUB_DISABLE_OS_PROBER=true\n' >> "$root/etc/default/grub"
+echo "[75% этапов] Подготовка initramfs и загрузчиков BIOS/UEFI"
 run update-initramfs -u -k all
 run grub-install --target=i386-pc "$loop"
 run grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --no-nvram

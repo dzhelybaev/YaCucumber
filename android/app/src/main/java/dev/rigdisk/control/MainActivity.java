@@ -1212,8 +1212,13 @@ public class MainActivity extends Activity {
             for (var names = drivers.keys(); names.hasNext();) {
                 String driver = names.next();
                 String version = drivers.isNull(driver) ? "" : drivers.optString(driver);
-                String information = version.isEmpty() ? " · версия модуля недоступна" : " · " + version;
-                systemLine(software, "Драйвер GPU", driver + information);
+                String title = switch (driver) {
+                    case "nvidia", "nouveau" -> "Драйвер NVIDIA";
+                    case "amdgpu", "radeon" -> "Драйвер AMD";
+                    default -> "Драйвер GPU";
+                };
+                systemLine(software, title, "nvidia".equals(driver) && !version.isEmpty() ? version
+                        : version.isEmpty() ? driver : driver + " · " + version);
             }
         }
         JSONObject graphics = system.optJSONObject("graphics_packages");
@@ -1239,25 +1244,40 @@ public class MainActivity extends Activity {
         if (storage != null) systemLine(resources, "Свободно на диске", storageValue(storage, "free", "total"));
         LinearLayout networkGroup = systemGroup(details, "Сеть");
         String externalIp = system.isNull("public_ipv4") ? "" : system.optString("public_ipv4");
-        systemLine(networkGroup, "Внешний IPv4", externalIp.isEmpty() ? "недоступен" : externalIp);
+        LinearLayout publicAddress = new LinearLayout(this);
+        publicAddress.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        publicAddress.addView(label(externalIp.isEmpty() ? "недоступен" : externalIp, 13),
+                new LinearLayout.LayoutParams(0, -2, 1));
         if (!externalIp.isEmpty()) {
-            Button copyIp = compactButton("Скопировать внешний IP", false);
-            networkGroup.addView(copyIp);
+            Button copyIp = compactButton("Копировать", false);
+            copyIp.setMinimumHeight(dp(36));
+            copyIp.setPadding(dp(8), 0, dp(8), 0);
+            copyIp.setContentDescription("Скопировать внешний IPv4");
             copyIp.setOnClickListener(view -> copyText("Внешний IPv4", externalIp));
+            publicAddress.addView(copyIp, new LinearLayout.LayoutParams(-2, -2));
         }
+        systemRow(networkGroup, "Внешний IPv4", publicAddress);
 
         JSONArray network = system.optJSONArray("network");
-        if (network != null) {
-            for (int i = 0; i < network.length(); i++) {
-                JSONObject iface = network.optJSONObject(i);
-                if (iface == null) continue;
-                JSONArray ips = iface.optJSONArray("ips");
-                if (ips == null) continue;
-                java.util.ArrayList<String> addresses = new java.util.ArrayList<>();
-                for (int j = 0; j < ips.length(); j++) addresses.add(ips.optString(j));
-                systemLine(networkGroup, "Локальный IP · " + iface.optString("name"), String.join(" · ", addresses));
-                if (!iface.isNull("mac")) systemLine(networkGroup, "MAC", iface.optString("mac"));
+        boolean hasAddresses = false;
+        for (int i = 0; network != null && i < network.length(); i++) {
+            JSONObject iface = network.optJSONObject(i);
+            if (iface == null) continue;
+            JSONArray ips = iface.optJSONArray("ips");
+            java.util.ArrayList<String> addresses = new java.util.ArrayList<>();
+            for (int j = 0; ips != null && j < ips.length(); j++) {
+                if (!ips.isNull(j) && !ips.optString(j).trim().isEmpty()) addresses.add(ips.optString(j));
             }
+            if (addresses.isEmpty()) continue;
+            hasAddresses = true;
+            systemLine(networkGroup, "Локальный IP", String.join("\n", addresses));
+            systemLine(networkGroup, "Интерфейс", iface.optString("name", "—"));
+            systemLine(networkGroup, "MAC", iface.optString("mac", "—"));
+        }
+        if (!hasAddresses) {
+            systemLine(networkGroup, "Локальный IP", "Агент не передал данные");
+            systemLine(networkGroup, "Интерфейс", "—");
+            systemLine(networkGroup, "MAC", "—");
         }
     }
 
@@ -1275,13 +1295,17 @@ public class MainActivity extends Activity {
 
     private void systemLine(LinearLayout panel, String name, String value) {
         if (value.trim().isEmpty()) return;
+        systemRow(panel, name, label(value, 13));
+    }
+
+    private void systemRow(LinearLayout panel, String name, View value) {
         LinearLayout row = new LinearLayout(this);
         row.setPadding(0, dp(6), 0, dp(6));
         TextView key = label(name, 13);
         key.setTextColor(mutedColor());
         key.setPadding(0, 0, dp(8), 0);
         row.addView(key, new LinearLayout.LayoutParams(0, -2, 2));
-        row.addView(label(value, 13), new LinearLayout.LayoutParams(0, -2, 3));
+        row.addView(value, new LinearLayout.LayoutParams(0, -2, 3));
         panel.addView(row);
         addDivider(panel);
     }
