@@ -80,7 +80,7 @@ public class MainActivity extends Activity {
         }
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setBackgroundColor(darkTheme ? 0xFF0D1510 : 0xFFF1F6F0);
+        layout.setBackgroundColor(darkTheme ? 0xFF2C2C2C : 0xFFF1F6F0);
         layout.setPadding(dp(14), dp(8), dp(14), dp(12));
         screenTitle = label("Риги", 24);
         layout.addView(screenTitle);
@@ -257,9 +257,8 @@ public class MainActivity extends Activity {
     }
 
     private Button settingsButton(LinearLayout form, String title) {
-        Button button = new Button(this);
-        button.setText(title);
-        form.addView(button);
+        Button button = compactButton(title, false);
+        form.addView(button, new LinearLayout.LayoutParams(-1, -2));
         return button;
     }
 
@@ -405,19 +404,19 @@ public class MainActivity extends Activity {
         String name = rig.optString("name", id);
         screenTitle.setVisibility(android.view.View.GONE);
         backToRigs.setVisibility(android.view.View.VISIBLE);
-        rigPanel.setBackground(panelSurface(darkTheme ? 0xFF131F18 : 0xFFFFFFFF, 16));
+        rigPanel.setBackground(panelSurface(darkTheme ? 0xFF363636 : 0xFFFFFFFF, 16));
         rigPanel.setPadding(dp(12), dp(12), dp(12), dp(10));
         rigHeader.setGravity(android.view.Gravity.CENTER_VERTICAL);
         TextView heading = label(name, 23);
         heading.setTypeface(null, android.graphics.Typeface.BOLD);
-        heading.setTextColor(darkTheme ? 0xFFEAF8EC : 0xFF13291C);
+        heading.setTextColor(darkTheme ? 0xFFE0E0E0 : 0xFF13291C);
         rigHeader.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
         boolean connected = online(rig);
         TextView badge = label(connected ? "На связи" : "Нет связи", 13);
-        badge.setTextColor(connected ? 0xFF142914 : (darkTheme ? 0xFFD0D9D1 : 0xFF35443A));
+        badge.setTextColor(connected ? 0xFF1A1A1A : (darkTheme ? 0xFFD0D9D1 : 0xFF35443A));
         badge.setPadding(dp(9), dp(4), dp(9), dp(4));
-        badge.setBackground(panelSurface(connected ? 0xFFB8EC9A :
-                (darkTheme ? 0xFF28382D : 0xFFE8EFE8), 14));
+        badge.setBackground(panelSurface(connected ? 0xFF7ECF7E :
+                (darkTheme ? 0xFF404040 : 0xFFE8EFE8), 14));
         rigHeader.addView(badge);
 
         String[] sections = {"Карты", "Листы", "Действия"};
@@ -459,7 +458,7 @@ public class MainActivity extends Activity {
         var background = new android.graphics.drawable.GradientDrawable();
         background.setColor(color);
         background.setCornerRadius(dp(radius));
-        background.setStroke(dp(1), darkTheme ? 0xFF34483C : 0xFFC6D8C9);
+        background.setStroke(dp(1), darkTheme ? 0xFF4A4A4A : 0xFFC6D8C9);
         return background;
     }
 
@@ -472,9 +471,9 @@ public class MainActivity extends Activity {
         button.setMinimumWidth(0);
         button.setMinimumHeight(dp(48));
         button.setPadding(dp(3), dp(4), dp(3), dp(4));
-        button.setTextColor(active ? 0xFF142914 : (darkTheme ? 0xFFEAF8EC : 0xFF173627));
-        var surface = panelSurface(active ? 0xFFB8EC9A :
-                (darkTheme ? 0xFF25392D : 0xFFE1EEE1), 8);
+        button.setTextColor(active ? 0xFF1A1A1A : (darkTheme ? 0xFFE0E0E0 : 0xFF173627));
+        var surface = panelSurface(active ? 0xFF7ECF7E :
+                (darkTheme ? 0xFF404040 : 0xFFE1EEE1), 8);
         button.setBackground(new android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(0x263F7050), surface, null));
         return button;
@@ -492,6 +491,8 @@ public class MainActivity extends Activity {
             String action = switch (result.optString("action")) {
                 case "flight-sheet" -> "Полётный лист";
                 case "gpu-power-limit" -> "Лимит мощности";
+                case "watchdog-config" -> "Настройки watchdog";
+                case "autofan-config" -> "Настройки Автофана";
                 case "gpu-clock" -> "Частота видеокарты";
                 case "start" -> "Запуск майнера";
                 case "stop" -> "Остановка майнера";
@@ -499,7 +500,11 @@ public class MainActivity extends Activity {
                 case "reboot" -> "Перезагрузка ОС";
                 default -> "Последняя команда";
             };
-            cards.addView(label(action + " · " + status, 14));
+            if ("watchdog-config".equals(result.optString("action")) && "accepted".equals(result.optString("status"))) {
+                cards.addView(label("Риг подтвердил настройки watchdog.", 14));
+            } else {
+                cards.addView(label(action + " · " + status, 14));
+            }
         }
         if (pending.containsKey(id)) cards.addView(label("Команда отправлена. Нажмите «Обновить» для проверки.", 14));
     }
@@ -519,6 +524,23 @@ public class MainActivity extends Activity {
         addAction(second, name, id, "restart", "Перезапуск майнера", online(rig));
         addAction(second, name, id, "reboot", "Перезагрузка ОС", online(rig));
         cards.addView(second);
+        JSONObject watchdog = rig.optJSONObject("watchdog");
+        if (watchdog != null) {
+            boolean temperatureOn = watchdog.optBoolean("temperature_enabled", !watchdog.isNull("temperature_c"));
+            boolean hashrateOn = watchdog.optBoolean("hashrate_enabled", !watchdog.isNull("hashrate_hs"));
+            boolean active = watchdog.optBoolean("enabled", temperatureOn || hashrateOn)
+                    && (temperatureOn || hashrateOn);
+            String state = active ? "Включён" : "Выключен";
+            String heading = pending.containsKey(id) ? "Watchdog" : "Watchdog · " + state;
+            Button settings = settingsButton(cards, heading);
+            settings.setEnabled(online(rig));
+            settings.setOnClickListener(view -> showWatchdog(id, name, watchdog, rig));
+        }
+        if (rig.optJSONObject("autofan") != null) {
+            Button fan = settingsButton(cards, "Автофан");
+            fan.setEnabled(online(rig));
+            fan.setOnClickListener(view -> showAutoFan(rig, id, name));
+        }
         settingsButton(cards, "Обслуживание").setOnClickListener(view ->
                 showMaintenance(id, name, online(rig), rig.optBoolean("maintenance_supported"),
                         rig.optBoolean("ssh_service_supported"), rig.optString("agent_digest"),
@@ -536,13 +558,240 @@ public class MainActivity extends Activity {
         settingsButton(cards, "Журнал").setOnClickListener(view -> showJournal(id, name));
     }
 
+    private android.widget.Switch protectionSwitch(LinearLayout form, String title, boolean checked) {
+        android.widget.Switch control = new android.widget.Switch(this);
+        control.setText(title);
+        control.setChecked(checked);
+        control.setMinHeight(dp(44));
+        form.addView(control);
+        return control;
+    }
+
+    private void protectionNumbers(LinearLayout form, JSONObject values, java.util.Map<String, EditText> fields,
+                                   String[][] specs) {
+        for (String[] spec : specs) {
+            form.addView(label(spec[1], 13));
+            EditText field = editorField(form, spec[1], 32);
+            field.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+            field.setText(values.optString(spec[0], spec[2]));
+            fields.put(spec[0], field);
+        }
+    }
+
+    private JSONObject protectionValues(java.util.Map<String, EditText> fields) throws JSONException {
+        JSONObject values = new JSONObject();
+        for (var item : fields.entrySet()) {
+            EditText field = item.getValue();
+            double value;
+            try {
+                value = Double.parseDouble(field.getText().toString().trim().replace(',', '.'));
+                if (!Double.isFinite(value)) throw new NumberFormatException();
+            } catch (NumberFormatException error) {
+                field.setError("Укажите число.");
+                return null;
+            }
+            values.put(item.getKey(), value);
+        }
+        return values;
+    }
+
+    private android.widget.Spinner protectionChoice(LinearLayout form, String labelText,
+                                                      String[] labels, String[] keys, String selected) {
+        form.addView(label(labelText, 13));
+        android.widget.Spinner spinner = new android.widget.Spinner(this);
+        var adapter = new android.widget.ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_item, labels);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(adapter);
+        spinner.setMinimumHeight(dp(44));
+        spinner.setSelection(Math.max(0, java.util.Arrays.asList(keys).indexOf(selected)));
+        form.addView(spinner);
+        return spinner;
+    }
+
+    private void showAutoFan(JSONObject rig, String id, String name) {
+        JSONObject config = rig.optJSONObject("autofan");
+        JSONObject actual = rig.optJSONObject("autofan_status");
+        LinearLayout form = editorForm();
+        if (config.optBoolean("enabled") && actual != null) {
+            int count = actual.optInt("cards");
+            form.addView(label(count == 0 ? "Недоступно · драйвер не открыл управление PWM."
+                    : "Управление активно · карт: " + count + " · без датчика памяти: "
+                    + actual.optInt("without_memory_sensor"), 14));
+            if (actual.optInt("errors") > 0) form.addView(label("Ошибки управления: " + actual.optInt("errors"), 14));
+        }
+        var enabled = protectionSwitch(form, "Автофан", config.optBoolean("enabled"));
+        var smart = protectionSwitch(form, "Умный режим · плавное снижение оборотов", config.optBoolean("smart", true));
+        var reboot = protectionSwitch(form, "Перезагрузить риг при ошибке PWM", config.optBoolean("reboot_on_error"));
+        String[] modes = {"auto", "fixed"};
+        var mode = protectionChoice(form, "Режим", new String[]{"Автоматический", "Фиксированные обороты"},
+                modes, config.optString("mode"));
+        String[] actions = {"stop", "poweroff", "log"};
+        var critical = protectionChoice(form, "Действие при перегреве",
+                new String[]{"Остановить майнер", "Выключить риг", "Записать в журнал"},
+                actions, config.optString("critical_action"));
+        var fields = new java.util.LinkedHashMap<String, EditText>();
+        protectionNumbers(form, config, fields, new String[][]{
+                {"fixed", "Фиксированная скорость, %", "45"}, {"minimum", "Минимальная скорость, %", "31"},
+                {"maximum", "Максимальная скорость, %", "95"}, {"core", "Целевая температура ядра, °C", "60"},
+                {"memory", "Целевая температура памяти, °C", "70"}, {"critical", "Критическая температура, °C", "80"}
+        });
+        AlertDialog dialog = editor("Автофан · " + name, form, "Сохранить");
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            try {
+                JSONObject payload = protectionValues(fields);
+                if (payload == null) return;
+                payload.put("enabled", enabled.isChecked()).put("smart", smart.isChecked())
+                        .put("reboot_on_error", reboot.isChecked()).put("mode", modes[mode.getSelectedItemPosition()])
+                        .put("critical_action", actions[critical.getSelectedItemPosition()]);
+                if (payload.optDouble("minimum") > payload.optDouble("maximum")
+                        || payload.optDouble("critical") <= Math.max(payload.optDouble("core"), payload.optDouble("memory"))) {
+                    fields.get("critical").setError("Проверьте диапазон оборотов и критическую температуру.");
+                    return;
+                }
+                dialog.dismiss();
+                send(id, "autofan-config", payload);
+            } catch (JSONException error) {
+                showError(error);
+            }
+        });
+    }
+
+    private void showWatchdog(String id, String name, JSONObject config, JSONObject rig) {
+        LinearLayout form = editorForm();
+        android.widget.Switch master = new android.widget.Switch(this);
+        master.setText("Watchdog");
+        boolean hasTemperature = !config.isNull("temperature_c");
+        boolean hasRate = !config.isNull("hashrate_hs");
+        master.setChecked(config.optBoolean("enabled", hasTemperature || hasRate));
+        form.addView(master);
+        android.widget.Switch thermal = new android.widget.Switch(this);
+        thermal.setText("Защита по температуре");
+        thermal.setChecked(config.optBoolean("temperature_enabled", hasTemperature));
+        form.addView(thermal);
+        EditText temperature = editorField(form, "Остановка при температуре GPU, °C", 3);
+        temperature.setInputType(InputType.TYPE_CLASS_NUMBER);
+        android.widget.Switch lowRate = new android.widget.Switch(this);
+        lowRate.setText("Защита по хешрейту");
+        lowRate.setChecked(config.optBoolean("hashrate_enabled", hasRate));
+        form.addView(lowRate);
+        EditText rate = editorField(form, "Перезапуск при хешрейте ниже, H/s", 32);
+        rate.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        if (!config.isNull("temperature_c")) temperature.setText(config.optString("temperature_c"));
+        if (!config.isNull("hashrate_hs")) rate.setText(java.math.BigDecimal.valueOf(config.optDouble("hashrate_hs", 0)).stripTrailingZeros().toPlainString());
+        boolean supported = rig.optBoolean("watchdog_extended");
+        JSONObject saved = config.optJSONObject("extended");
+        JSONObject extra = saved == null ? new JSONObject() : saved;
+        var flags = new java.util.LinkedHashMap<String, android.widget.Switch>();
+        var fields = new java.util.LinkedHashMap<String, EditText>();
+        String[] scopes = {"rig", "miner", "algorithm"};
+        String[] powerActions = {"reboot", "restart", "stop", "log"};
+        android.widget.Spinner scope = null, powerAction = null;
+        EditText profileName = null, profileRate = null;
+        if (supported) {
+            for (String[] item : new String[][]{
+                    {"reboot_on_low", "Перезагрузить риг, если хешрейт не восстановился"},
+                    {"gpu_error", "Перезагрузить риг при ошибке GPU"},
+                    {"skip_offline", "Пропустить перезагрузку без интернета"},
+                    {"load_on", "Контроль нагрузки"}, {"asr_on", "Контроль принятых шар"},
+                    {"shares_on", "Контроль времени без новых шар"}, {"power_on", "Контроль мощности GPU"}
+            }) flags.put(item[0], protectionSwitch(form, item[1], extra.optBoolean(item[0])));
+            protectionNumbers(form, extra, fields, new String[][]{
+                    {"restart_minutes", "Падение хешрейта до перезапуска, мин", "3"},
+                    {"reboot_minutes", "Ожидание после перезапуска, мин", "5"},
+                    {"load_max", "Максимальная нагрузка за минуту", "4"},
+                    {"asr_min", "Минимальная доля принятых шар, %", "95"},
+                    {"share_minutes", "Время без новых шар, мин", "10"},
+                    {"power_min", "Минимальная мощность GPU, Вт", "180"},
+                    {"power_max", "Максимальная мощность GPU, Вт", "450"}
+            });
+            scope = protectionChoice(form, "Пороги хешрейта",
+                    new String[]{"Общий для рига", "По майнеру", "По алгоритму"}, scopes, extra.optString("scope"));
+            profileName = editorField(form, "Майнер или алгоритм", 100);
+            profileRate = editorField(form, "Порог профиля, H/s", 32);
+            profileRate.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+            JSONObject sheet = rig.optJSONObject("flight_sheet");
+            JSONObject thresholds = extra.optJSONObject("thresholds");
+            if (sheet != null) {
+                String key = sheet.optString("algorithm".equals(extra.optString("scope")) ? "algorithm" : "miner");
+                profileName.setText(key);
+                if (thresholds != null) profileRate.setText(thresholds.optString(key));
+            }
+            powerAction = protectionChoice(form, "Действие при выходе мощности за пределы",
+                    new String[]{"Перезагрузить риг", "Перезапустить майнер", "Остановить майнер", "Записать в журнал"},
+                    powerActions, extra.optString("power_action"));
+        }
+        final var scopeChoice = scope;
+        final var powerChoice = powerAction;
+        final var profileField = profileName;
+        final var profileThreshold = profileRate;
+        AlertDialog dialog = editor("Watchdog · " + name, form, "Сохранить");
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String tempText = temperature.getText().toString().trim();
+            String rateText = rate.getText().toString().trim().replace(',', '.');
+            int degrees = tempText.matches("[0-9]{1,3}") ? Integer.parseInt(tempText) : 0;
+            if ((thermal.isChecked() || !tempText.isEmpty()) && (degrees < 1 || degrees > 125)) {
+                temperature.setError("Укажите целое число от 1 до 125.");
+                return;
+            }
+            double hashrate = rateText.matches("[0-9]+(?:\\.[0-9]+)?") ? Double.parseDouble(rateText) : 0;
+            if (((lowRate.isChecked() && (!supported || scopeChoice.getSelectedItemPosition() == 0)) || !rateText.isEmpty()) && !(hashrate > 0 && hashrate <= 1e24)) {
+                rate.setError("Укажите положительный хешрейт в H/s.");
+                return;
+            }
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("enabled", master.isChecked());
+                payload.put("temperature_enabled", thermal.isChecked());
+                payload.put("hashrate_enabled", lowRate.isChecked());
+                if (!tempText.isEmpty()) payload.put("temperature_c", degrees);
+                if (!rateText.isEmpty()) payload.put("hashrate_hs", hashrate);
+                if (supported) {
+                    JSONObject advanced = protectionValues(fields);
+                    if (advanced == null) return;
+                    for (var item : flags.entrySet()) advanced.put(item.getKey(), item.getValue().isChecked());
+                    String selectedScope = scopes[scopeChoice.getSelectedItemPosition()];
+                    advanced.put("scope", selectedScope)
+                            .put("power_action", powerActions[powerChoice.getSelectedItemPosition()]);
+                    String profileKey = profileField.getText().toString().trim();
+                    String profileValue = profileThreshold.getText().toString().trim().replace(',', '.');
+                    JSONObject allThresholds = extra.optJSONObject("thresholds");
+                    JSONObject thresholds = allThresholds == null ? new JSONObject() : new JSONObject(allThresholds.toString());
+                    if (!"rig".equals(selectedScope) && !profileValue.isEmpty()) {
+                        double value;
+                        try {
+                            value = Double.parseDouble(profileValue);
+                        } catch (NumberFormatException error) {
+                            value = 0;
+                        }
+                        if (profileKey.isEmpty() || !(value > 0 && value <= 1e24)) {
+                            profileThreshold.setError("Укажите профиль и положительный порог.");
+                            return;
+                        }
+                        thresholds.put(profileKey, value);
+                    }
+                    if (!"rig".equals(selectedScope) && lowRate.isChecked() && thresholds.length() == 0) {
+                        profileThreshold.setError("Добавьте порог для майнера или алгоритма.");
+                        return;
+                    }
+                    advanced.put("thresholds", thresholds);
+                    payload.put("extended", advanced);
+                }
+                dialog.dismiss();
+                send(id, "watchdog-config", payload);
+            } catch (JSONException error) {
+                showError(error);
+            }
+        });
+    }
+
     private void showMinerStats(JSONObject rig) {
         JSONObject sheet = rig.optJSONObject("flight_sheet");
         boolean running = "active".equals(rig.optString("miner"));
         LinearLayout summary = new LinearLayout(this);
         summary.setOrientation(LinearLayout.VERTICAL);
         summary.setPadding(dp(8), dp(6), dp(8), dp(6));
-        summary.setBackground(panelSurface(darkTheme ? 0xFF1B2B21 : 0xFFEAF4E9, 8));
+        summary.setBackground(panelSurface(darkTheme ? 0xFF363636 : 0xFFEAF4E9, 8));
         String name = sheet == null ? "Майнер" : sheet.optString("miner", "Майнер");
         String state = running ? "Служба запущена" : "Служба не запущена";
         summary.addView(label(name + (online(rig) ? " · " : " · Последний статус: ") + state, 14));
@@ -612,7 +861,7 @@ public class MainActivity extends Activity {
                 if (last == 0) return;
                 long range = Math.max(15, last - first);
                 paint.setStrokeWidth(dp(2));
-                paint.setColor(darkTheme ? 0xFFB8EC9A : 0xFF336F32);
+                paint.setColor(darkTheme ? 0xFF7ECF7E : 0xFF336F32);
                 long previous = 0;
                 float lastX = 0, lastY = 0;
                 for (int i = 0; i < history.length(); i++) {
@@ -675,7 +924,7 @@ public class MainActivity extends Activity {
                 LinearLayout tile = new LinearLayout(this);
                 tile.setOrientation(LinearLayout.VERTICAL);
                 tile.setPadding(gap, gap, gap, gap);
-                tile.setBackground(panelSurface(darkTheme ? 0xFF1B2B21 : 0xFFEAF4E9, 8));
+                tile.setBackground(panelSurface(darkTheme ? 0xFF363636 : 0xFFEAF4E9, 8));
                 String shortName = model.replaceFirst("^(?:NVIDIA )?GeForce ", "");
                 if (shortName.startsWith("Navi ") && shortName.contains("[")) {
                     shortName = "Radeon " + shortName.substring(0, shortName.indexOf('[')).trim();
@@ -695,7 +944,7 @@ public class MainActivity extends Activity {
                 String power = Double.isFinite(watts) && watts >= 0
                         ? String.format(java.util.Locale.getDefault(), "%.0f Вт", watts) : "— Вт";
                 TextView telemetry = label(temp + " · " + power, 13);
-                telemetry.setTextColor(darkTheme ? 0xFFADBBB0 : 0xFF415B49);
+                telemetry.setTextColor(darkTheme ? 0xFF9E9E9E : 0xFF415B49);
                 telemetry.setOnClickListener(tune);
                 tile.addView(telemetry);
                 row.addView(tile, cell);
@@ -707,7 +956,7 @@ public class MainActivity extends Activity {
                     : " · " + measuredCards + " из " + gpu.length() + " карт";
             LinearLayout summary = new LinearLayout(this);
             summary.setPadding(dp(8), dp(5), dp(8), dp(5));
-            summary.setBackground(panelSurface(darkTheme ? 0xFF1B2B21 : 0xFFEAF4E9, 8));
+            summary.setBackground(panelSurface(darkTheme ? 0xFF363636 : 0xFFEAF4E9, 8));
             summary.addView(label("Потребление", 14), new LinearLayout.LayoutParams(0, -2, 1));
             summary.addView(label(total + coverage, 14));
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
@@ -722,13 +971,13 @@ public class MainActivity extends Activity {
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(10), dp(8), dp(10), dp(8));
-        panel.setBackground(panelSurface(darkTheme ? 0xFF1B2B21 : 0xFFEAF4E9, 8));
+        panel.setBackground(panelSurface(darkTheme ? 0xFF363636 : 0xFFEAF4E9, 8));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.topMargin = dp(10);
         cards.addView(panel, params);
         String key = "system-expanded-" + rig.optString("id");
         boolean expanded = preferences.getBoolean(key, false);
-        String title = online(rig) ? "Система" : "Система · последние данные";
+        String title = "Система";
         Button heading = compactButton((expanded ? "▾ " : "▸ ") + title, false);
         panel.addView(heading, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout details = new LinearLayout(this);

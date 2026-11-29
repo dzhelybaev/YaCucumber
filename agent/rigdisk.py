@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -601,33 +602,38 @@ def apply_flight_sheet(sheet):
     return True
 
 
+def read_miner_stats(sheet, now):
+    if not sheet:
+        return None
+    stats = None
+    try:
+        fd = os.open(MINER_STATS, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as stream:
+            raw = stream.read(8193) if stat.S_ISREG(os.fstat(stream.fileno()).st_mode) else b""
+        data = json.loads(raw) if len(raw) <= 8192 else {}
+        sampled = data["sampled_at"]
+        rate = data["hashrate_hs"]
+        if (data["miner"] == sheet["miner"] and data["algorithm"] == sheet["algorithm"]
+                and type(sampled) is int and now - 60 <= sampled <= now + 5
+                and type(rate) in (int, float) and 0 <= rate <= 1e24):
+            stats = {"sampled_at": sampled, "hashrate_hs": rate}
+            for key in ("accepted", "rejected", "stale", "uptime_seconds"):
+                value = data.get(key)
+                if type(value) is int and 0 <= value <= 2**53 - 1:
+                    stats[key] = value
+            version = data.get("version")
+            if isinstance(version, str) and re.fullmatch(r"[A-Za-z0-9_. +()-]{1,64}", version):
+                stats["version"] = version
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    return stats
+
+
 def miner_telemetry(sheet, running, now):
     if not sheet:
         return None, []
     identity = [sheet["name"], sheet["miner"], sheet["algorithm"]]
-    stats = None
-    if running:
-        try:
-            fd = os.open(MINER_STATS, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-            with os.fdopen(fd, "rb") as stream:
-                raw = stream.read(8193) if stat.S_ISREG(os.fstat(stream.fileno()).st_mode) else b""
-            data = json.loads(raw) if len(raw) <= 8192 else {}
-            sampled = data["sampled_at"]
-            rate = data["hashrate_hs"]
-            if (data["miner"] == sheet["miner"] and data["algorithm"] == sheet["algorithm"]
-                    and type(sampled) is int and now - 60 <= sampled <= now + 5
-                    and type(rate) in (int, float) and 0 <= rate <= 1e24):
-                stats = {"sampled_at": sampled, "hashrate_hs": rate}
-                for key in ("accepted", "rejected", "stale", "uptime_seconds"):
-                    value = data.get(key)
-                    if type(value) is int and 0 <= value <= 2**53 - 1:
-                        stats[key] = value
-                version = data.get("version")
-                if isinstance(version, str) and re.fullmatch(r"[A-Za-z0-9_. +()-]{1,64}", version):
-                    stats["version"] = version
-        except (OSError, KeyError, TypeError, ValueError):
-            pass
-
+    stats = read_miner_stats(sheet, now) if running else None
     path = STATE / "hashrate-history.json"
     points = []
     try:
@@ -652,6 +658,363 @@ def active_flight_sheet():
     except (FileNotFoundError, ValueError, KeyError, TypeError):
         return None
 
+
+
+def watchdog_config():
+    try:
+        data = json.loads((STATE / "watchdog.conf").read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def protection_fields(payload, flags, ranges, choices):
+    result = {}
+    for field in flags:
+        value = payload.get(field, False)
+        if type(value) is not bool:
+            raise ValueError(field)
+        result[field] = value
+    for field, (default, minimum, maximum) in ranges.items():
+        value = payload.get(field, default)
+        if type(value) not in (int, float) or not minimum <= value <= maximum:
+            raise ValueError(field)
+        result[field] = value
+    for field, values in choices.items():
+        value = payload.get(field, values[0])
+        if value not in values:
+            raise ValueError(field)
+        result[field] = value
+    return result
+
+
+def extended_watchdog(payload):
+    fields = protection_fields(
+        payload, ("reboot_on_low", "gpu_error", "load_on", "asr_on", "shares_on", "power_on", "skip_offline"),
+        {"restart_minutes": (3, 1, 120), "reboot_minutes": (5, 1, 120),
+         "load_max": (4, 0.01, 10000), "asr_min": (95, 1, 100),
+         "share_minutes": (10, 1, 120), "power_min": (180, 0, 100000),
+         "power_max": (450, 1, 100000)},
+        {"scope": ("rig", "miner", "algorithm"), "power_action": ("reboot", "restart", "stop", "log")})
+    if fields["power_min"] >= fields["power_max"]:
+        raise ValueError("power")
+    thresholds = payload.get("thresholds", {})
+    if not isinstance(thresholds, dict) or len(thresholds) > 64:
+        raise ValueError("thresholds")
+    if any(not isinstance(k, str) or not 1 <= len(k) <= 100
+           or type(v) not in (int, float) or not 0 < v <= 1e24 for k, v in thresholds.items()):
+        raise ValueError("thresholds")
+    fields["thresholds"] = thresholds
+    return fields
+
+
+def total_gpu_power(rows):
+    try:
+        watts = [float(row.rsplit(",", 1)[1]) for row in rows]
+    except (ValueError, IndexError):
+        return None
+    return sum(watts) if watts and all(0 <= value <= 3000 for value in watts) else None
+
+
+def watchdog_decision(config, state, now, rows, stats, sheet, load, gpu_error):
+    def sustained(key, condition, seconds):
+        if not condition:
+            state.pop(key, None)
+            return False
+        return now - state.setdefault(key, now) >= seconds
+
+    threshold = config.get("hashrate_hs")
+    if config["scope"] != "rig":
+        threshold = config["thresholds"].get((sheet or {}).get(config["scope"]))
+    low = bool(config["hashrate_enabled"] and threshold and stats and stats["hashrate_hs"] < threshold)
+    if stats and not low:
+        state.pop("recovering", None)
+    low_ready = sustained("low", low, 60 * config["restart_minutes"])
+    if low and "recovering" in state:
+        if config["reboot_on_low"] and now - state["recovering"] >= 60 * config["reboot_minutes"]:
+            return "reboot", "Хешрейт не восстановился после перезапуска"
+    elif low_ready:
+        return "restart", "Хешрейт ниже порога"
+
+    if config["gpu_error"] and gpu_error:
+        return "reboot", "Ошибка GPU в журнале ядра"
+    if sustained("load", config["load_on"] and load >= config["load_max"], 60):
+        return "reboot", "Высокая нагрузка системы"
+    power = total_gpu_power(rows)
+    if sustained("power", config["power_on"] and power is not None
+                 and not config["power_min"] <= power <= config["power_max"], 30):
+        return config["power_action"], "Мощность GPU вне заданного диапазона"
+
+    counters = None if not stats else (stats.get("accepted"), stats.get("rejected"))
+    if not counters or None in counters:
+        state.pop("shares", None)
+        state.pop("share_time", None)
+        state.pop("asr", None)
+        return None
+    previous = state.get("shares")
+    if previous != counters:
+        state["shares"] = counters
+        state["share_time"] = now
+    accepted, rejected = counters
+    if config["shares_on"] and now - state.get("share_time", now) >= 60 * config["share_minutes"]:
+        return "restart", "Нет новых шар"
+    total = accepted + rejected
+    if sustained("asr", config["asr_on"] and total >= 10 and accepted * 100 / total < config["asr_min"], 60):
+        return "restart", "Доля принятых шар ниже порога"
+    return None
+
+
+def read_gpu_errors():
+    output = system_command("journalctl", "-k", "-b", "--since", "45 seconds ago", "-n", "200",
+                            "-o", "short-monotonic", "--no-pager")
+    return {line for line in output.splitlines() if re.search(
+        r"NVRM: Xid|amdgpu.*(?:ring .*timeout|GPU reset begin|GPU fault)", line, re.I)}
+
+
+def fan_config(payload):
+    profile = protection_fields(
+        payload, ("enabled", "smart", "reboot_on_error"),
+        {"fixed": (45, 0, 100), "minimum": (31, 0, 100), "maximum": (95, 0, 100),
+         "core": (60, 1, 125), "memory": (70, 1, 125), "critical": (80, 1, 125)},
+        {"mode": ("auto", "fixed"), "critical_action": ("stop", "poweroff", "log")})
+    if profile["minimum"] > profile["maximum"] or profile["critical"] <= max(profile["core"], profile["memory"]):
+        raise ValueError("fan limits")
+    return profile
+
+
+def fan_monitors():
+    for device in pathlib.Path("/sys/bus/pci/devices").glob("*"):
+        if not system_text(device / "class").startswith("0x03"):
+            continue
+        for monitor in device.glob("hwmon/hwmon*"):
+            if all(os.access(monitor / field, os.W_OK) for field in ("pwm1", "pwm1_enable")):
+                yield monitor
+
+
+def fan_temperatures(monitor):
+    core = float(system_text(monitor / "temp1_input")) / 1000
+    memory = None
+    for label in monitor.glob("temp*_label"):
+        if system_text(label).lower() in ("mem", "memory", "vram"):
+            memory = float(system_text(label.with_name(label.name.replace("_label", "_input")))) / 1000
+            break
+    if not -40 <= core <= 150 or (memory is not None and not -40 <= memory <= 150):
+        raise ValueError("fan sensors")
+    return core, memory
+
+
+def fan_speed(profile, current, core, memory, cool_cycles):
+    if profile["mode"] == "fixed":
+        return profile["fixed"], 0
+    delta = core - profile["core"]
+    if memory is not None:
+        delta = max(delta, memory - profile["memory"])
+    if delta > 0:
+        current += min(20, max(2, delta * 2))
+        cool_cycles = 0
+    elif delta <= -3:
+        cool_cycles += 1
+        if not profile["smart"] or cool_cycles >= 3:
+            current -= 2 if profile["smart"] else 5
+    else:
+        cool_cycles = 0
+    return min(profile["maximum"], max(profile["minimum"], current)), cool_cycles
+
+
+def protection_config(name):
+    try:
+        value = json.loads((STATE / name).read_text())
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def run_autofan():
+    managed = {}
+    last_action = None
+    state = None
+    while True:
+        try:
+            profile = protection_config("autofan.conf")
+            monitors = set(fan_monitors()) if profile.get("enabled") else set()
+            for monitor in managed.keys() - monitors:
+                if monitor.exists():
+                    (monitor / "pwm1_enable").write_text("2")
+                del managed[monitor]
+            errors = 0
+            critical = False
+            missing_memory = 0
+            for monitor in monitors:
+                try:
+                    core, memory = fan_temperatures(monitor)
+                    missing_memory += memory is None
+                    critical |= max(core, memory if memory is not None else core) >= profile["critical"]
+                    current = int(system_text(monitor / "pwm1")) * 100 / 255
+                    speed, cycles = fan_speed(profile, current, core, memory, managed.get(monitor, 0))
+                    if max(core, memory if memory is not None else core) >= profile["critical"]:
+                        speed = max(speed, profile["maximum"])
+                    (monitor / "pwm1_enable").write_text("1")
+                    managed[monitor] = cycles
+                    (monitor / "pwm1").write_text(str(round(speed * 255 / 100)))
+                except (OSError, ValueError):
+                    errors += 1
+                    try:
+                        (monitor / "pwm1_enable").write_text("2")
+                        managed.pop(monitor, None)
+                    except OSError:
+                        pass
+            status = {"cards": len(monitors) - errors, "errors": errors, "without_memory_sensor": missing_memory}
+            if state != status:
+                atomic(STATE / "autofan-status", json.dumps(status))
+                state = status
+            action = profile["critical_action"] if critical else (
+                "reboot" if errors and profile.get("reboot_on_error") and uptime() >= 300 else None)
+            if action and action != last_action:
+                print(f"AutoFan: {action}, перегрев={critical}, ошибки={errors}.", flush=True)
+                if action != "log":
+                    result = subprocess.run(ACTIONS[action] if action != "poweroff" else POWEROFF,
+                                            timeout=45, check=False)
+                    if result.returncode != 0:
+                        action = None
+            last_action = action
+        except (KeyError, OSError, ValueError, subprocess.TimeoutExpired):
+            print("AutoFan: ошибка применения настроек.", flush=True)
+        time.sleep(10)
+
+
+def save_watchdog(payload):
+    if not isinstance(payload, dict):
+        return False
+    temperature, rate = payload.get("temperature_c"), payload.get("hashrate_hs")
+    if temperature is not None and (type(temperature) is not int or not 1 <= temperature <= 125):
+        return False
+    if rate is not None and (type(rate) not in (int, float) or not 0 < rate <= 1e24):
+        return False
+    config = {"temperature_c": temperature, "hashrate_hs": rate}
+    for key, default in (("enabled", bool(temperature or rate)),
+                         ("temperature_enabled", temperature is not None),
+                         ("hashrate_enabled", rate is not None)):
+        value = payload.get(key, default)
+        if type(value) is not bool:
+            return False
+        config[key] = value
+    if ((config["temperature_enabled"] and temperature is None)
+            or (config["hashrate_enabled"] and rate is None and "extended" not in payload)):
+        return False
+    if "extended" in payload:
+        if not isinstance(payload["extended"], dict):
+            return False
+        try:
+            extra = extended_watchdog(payload["extended"])
+            if config["hashrate_enabled"] and not (rate if extra["scope"] == "rig" else extra["thresholds"]):
+                return False
+            config["extended"] = extra
+        except ValueError:
+            return False
+    atomic(STATE / "watchdog.conf", json.dumps(config))
+    return True
+
+
+def overheated_gpu(rows, threshold):
+    for row in rows:
+        fields = row.rsplit(",", 2)
+        if len(fields) != 3:
+            continue
+        name, raw, _ = fields
+        try:
+            temperature = float(raw)
+        except ValueError:
+            continue
+        if threshold <= temperature <= 150:
+            return name, temperature
+    return None
+
+
+def run_watchdog():
+    # This loop is independent of the Disk exchange and its backoff.
+    previous = None
+    active_since = last_restart = last_sample = None
+    low_samples = 0
+    decisions = {}
+    seen_errors = set()
+    last_action = None
+    while True:
+        try:
+            config = watchdog_config()
+            temperature = config.get("temperature_c")
+            threshold = config.get("hashrate_hs")
+            if not config.get("enabled", True) or not config.get("temperature_enabled", True):
+                temperature = None
+            if not config.get("enabled", True) or not config.get("hashrate_enabled", True):
+                threshold = None
+            extended = config.get("extended") if config.get("enabled", True) else None
+            if config != previous:
+                decisions.clear()
+                seen_errors = read_gpu_errors() if extended and extended["gpu_error"] else set()
+                active_since = last_sample = None
+                low_samples = 0
+                previous = config
+            if not (temperature or threshold or extended) or miner_status() != "active":
+                active_since = last_sample = None
+                low_samples = 0
+                recovery = decisions.get("recovering")
+                decisions.clear()
+                if extended and recovery is not None:
+                    decisions["recovering"] = recovery
+            else:
+                now = time.monotonic()
+                if active_since is None:
+                    active_since = now
+                rows = gpu_status()[0] if temperature or (extended and extended["power_on"]) else []
+                hot = overheated_gpu(rows, temperature) if temperature else None
+                if hot:
+                    name, value = hot
+                    result = subprocess.run(ACTIONS["stop"], timeout=45, check=False)
+                    print(f"Watchdog: {name} {value:g} °C, порог {temperature} °C. "
+                          f"Остановка майнера: код {result.returncode}.", flush=True)
+                    active_since = last_sample = None
+                    low_samples = 0
+                elif extended and now - active_since >= 60:
+                    sheet = active_flight_sheet()
+                    stats = read_miner_stats(sheet, int(time.time()))
+                    current_errors = read_gpu_errors() if extended["gpu_error"] else set()
+                    rule = watchdog_decision({**config, **extended}, decisions, now, rows, stats, sheet,
+                                             os.getloadavg()[0], bool(current_errors - seen_errors))
+                    seen_errors = current_errors
+                    if rule:
+                        action, reason = rule
+                        cooldown = 60 if action == "reboot" else 300
+                        if ((last_action is None or now - last_action >= cooldown)
+                                and (action != "reboot" or uptime() >= 300)
+                                and (action != "reboot" or not extended["skip_offline"] or public_ipv4())):
+                            last_action = now
+                            print(f"Watchdog: {reason}. Действие: {action}.", flush=True)
+                            if action != "log":
+                                args = ["systemctl", "try-restart", "rig-miner.service"] if action == "restart" else ACTIONS[action]
+                                result = subprocess.run(args, timeout=45, check=False)
+                                if action == "restart" and result.returncode == 0:
+                                    decisions.pop("share_time", None)
+                                    decisions["shares"] = None
+                                    if reason == "Хешрейт ниже порога":
+                                        decisions["recovering"] = now
+                elif threshold and now - active_since >= 60:
+                    stats = read_miner_stats(active_flight_sheet(), int(time.time()))
+                    if stats is None:
+                        low_samples = 0
+                    elif stats["sampled_at"] != last_sample:
+                        last_sample = stats["sampled_at"]
+                        low_samples = low_samples + 1 if stats["hashrate_hs"] < threshold else 0
+                        if low_samples >= 3 and (last_restart is None or now - last_restart >= 300):
+                            last_restart = now
+                            low_samples = 0
+                            active_since = now
+                            result = subprocess.run(["systemctl", "try-restart", "rig-miner.service"],
+                                                    timeout=45, check=False)
+                            print(f"Watchdog: {stats['hashrate_hs']:g} H/s, порог {threshold:g} H/s. "
+                                  f"Перезапуск майнера: код {result.returncode}.", flush=True)
+        except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired) as error:
+            print(f"Watchdog: ошибка проверки ({type(error).__name__}).", flush=True)
+        time.sleep(10)
 
 
 def maintenance_result(path, status, output="", exit_code=None):
@@ -1072,7 +1435,7 @@ def command(disk, rig_id, folder, name):
     action = data.get("action")
     expires = data.get("expires")
     if (data.get("rig") != rig_id or not isinstance(action, str)
-            or (action not in ACTIONS and action not in ("flight-sheet", "gpu-power-limit", "gpu-clock", "maintenance")) or type(expires) is not int
+            or (action not in ACTIONS and action not in ("flight-sheet", "gpu-power-limit", "gpu-clock", "maintenance", "watchdog-config", "autofan-config")) or type(expires) is not int
             or not time.time() < expires <= time.time() + 300):
         disk.delete(path)
         return
@@ -1122,6 +1485,20 @@ def command(disk, rig_id, folder, name):
                 status = "accepted" if apply_flight_sheet(data.get("sheet")) else "failed"
             elif action == "gpu-power-limit":
                 status = "accepted" if set_gpu_power_limit(data.get("payload")) else "failed"
+            elif action == "autofan-config":
+                payload = data.get("payload")
+                if isinstance(payload, dict):
+                    try:
+                        profile = fan_config(payload)
+                    except ValueError:
+                        status = "failed"
+                    else:
+                        atomic(STATE / "autofan.conf", json.dumps(profile))
+                        status = "accepted"
+                else:
+                    status = "failed"
+            elif action == "watchdog-config":
+                status = "accepted" if save_watchdog(data.get("payload")) else "failed"
             elif action == "gpu-clock":
                 status = "accepted" if set_gpu_clock(data.get("payload")) else "failed"
             else:
@@ -1154,6 +1531,8 @@ def main():
     next_ip_check = 0
     boot_id = linux_boot_id()
     inventory_published = False
+    threading.Thread(target=run_watchdog, name="watchdog", daemon=True).start()
+    threading.Thread(target=run_autofan, name="autofan", daemon=True).start()
     while True:
         try:
             if not ready:
@@ -1185,6 +1564,10 @@ def main():
                 "ssh_service_supported": MAINTENANCE_UNIT.is_file(),
                 "nvidia_runfile_supported": MAINTENANCE_UNIT.is_file(),
                 "nvidia_runfile_auto_checksum": MAINTENANCE_UNIT.is_file(),
+                "watchdog": watchdog_config(),
+                "watchdog_extended": True,
+                "autofan": protection_config("autofan.conf"),
+                "autofan_status": protection_config("autofan-status"),
                 "miner_log_supported": MAINTENANCE_UNIT.is_file(),
                 "amd_driver_check_supported": MAINTENANCE_UNIT.is_file(),
                 "disk_commands": sorted(disk_commands()) if MAINTENANCE_UNIT.is_file() else [],

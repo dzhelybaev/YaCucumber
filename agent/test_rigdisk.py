@@ -25,6 +25,68 @@ class Disk:
         self.deleted.append(path)
 
 
+class WatchdogTest(unittest.TestCase):
+    def test_overheat_stops_miner_even_when_hashrate_protection_is_enabled(self):
+        config = {"temperature_c": 80, "hashrate_hs": 100}
+        rows = ["GPU 1, N/A, 20", "GPU 2, 80, 110"]
+        with (patch.object(rigdisk, "watchdog_config", return_value=config),
+              patch.object(rigdisk, "miner_status", return_value="active"),
+              patch.object(rigdisk, "gpu_status", return_value=(rows, [])),
+              patch.object(rigdisk.time, "sleep", side_effect=StopIteration),
+              patch.object(rigdisk, "read_miner_stats") as stats,
+              patch.object(rigdisk.subprocess, "run") as run,
+              patch("builtins.print")):
+            with self.assertRaises(StopIteration):
+                rigdisk.run_watchdog()
+            run.assert_called_once_with(rigdisk.ACTIONS["stop"], timeout=45, check=False)
+            stats.assert_not_called()
+
+    def test_restarts_only_after_three_distinct_low_samples(self):
+        config = {"hashrate_hs": 100}
+        samples = [{"sampled_at": n, "hashrate_hs": 50} for n in (1, 1, 2, 3)]
+        with (patch.object(rigdisk, "watchdog_config", return_value=config),
+              patch.object(rigdisk, "miner_status", return_value="active"),
+              patch.object(rigdisk, "active_flight_sheet"),
+              patch.object(rigdisk, "read_miner_stats", side_effect=samples) as stats,
+              patch.object(rigdisk.time, "monotonic", side_effect=[0, 60, 70, 80, 90]),
+              patch.object(rigdisk.time, "sleep", side_effect=[None] * 4 + [StopIteration]),
+              patch.object(rigdisk.subprocess, "run") as run,
+              patch("builtins.print")):
+            with self.assertRaises(StopIteration):
+                rigdisk.run_watchdog()
+            self.assertEqual(stats.call_count, 4)
+            run.assert_called_once_with(["systemctl", "try-restart", "rig-miner.service"],
+                                        timeout=45, check=False)
+
+
+class ExtendedProtectionTest(unittest.TestCase):
+    def test_low_rate_uses_profile_and_escalates_after_restart(self):
+        cfg = {**rigdisk.extended_watchdog({"scope": "miner", "thresholds": {"miner-a": 100},
+                                           "restart_minutes": 1, "reboot_on_low": True, "reboot_minutes": 1}),
+               "hashrate_enabled": True}
+        state = {}
+        sheet = {"miner": "miner-a"}
+        self.assertIsNone(rigdisk.watchdog_decision(cfg, state, 0, [], {"hashrate_hs": 20}, sheet, 0, False))
+        self.assertEqual(rigdisk.watchdog_decision(cfg, state, 60, [], {"hashrate_hs": 20}, sheet, 0, False)[0],
+                         "restart")
+        state["recovering"] = 60
+        self.assertIsNone(rigdisk.watchdog_decision(cfg, state, 80, [], None, sheet, 0, False))
+        self.assertEqual(rigdisk.watchdog_decision(cfg, state, 120, [], {"hashrate_hs": 20}, sheet, 0, False)[0],
+                         "reboot")
+
+    def test_missing_power_telemetry_does_not_trigger_an_action(self):
+        cfg = {**rigdisk.extended_watchdog({"power_on": True}), "hashrate_enabled": False}
+        state = {}
+        self.assertIsNone(rigdisk.watchdog_decision(cfg, state, 0, ["GPU, 50, N/A"], None, None, 0, False))
+        self.assertIsNone(rigdisk.watchdog_decision(cfg, state, 90, ["GPU, 50, N/A"], None, None, 0, False))
+
+    def test_autofan_smart_mode_waits_before_slowing_down(self):
+        cfg = rigdisk.fan_config({"smart": True})
+        self.assertEqual(rigdisk.fan_speed(cfg, 60, 50, 65, 0), (60, 1))
+        self.assertEqual(rigdisk.fan_speed(cfg, 60, 50, 65, 2), (58, 3))
+        self.assertEqual(rigdisk.fan_speed(cfg, 60, 50, 80, 2), (80, 0))
+
+
 class SystemInventoryTest(unittest.TestCase):
     def test_publishes_once_per_boot_and_reuses_snapshot_after_agent_restart(self):
         disk = Disk(None)

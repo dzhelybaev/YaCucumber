@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>YaCucumber · прототип интерфейса</title>
+<style>
+:root{color-scheme:dark;--bg:#2c2c2c;--surface:#363636;--raised:#404040;--line:#4a4a4a;--text:#e0e0e0;--muted:#9e9e9e;--accent:#7ecf7e;--ink:#1a1a1a;--warn:#ffb8a5;font:16px system-ui,sans-serif}
+:root.light{color-scheme:light;--bg:#eef4ed;--surface:#fff;--raised:#e9f1e9;--line:#c6d6ca;--text:#192c21;--muted:#486050;--accent:#315b39;--ink:#fff;--warn:#912d24}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text)}.app{max-width:820px;margin:auto;min-height:100dvh;display:grid;grid-template-rows:auto 1fr auto}
+header,.tabs{position:sticky;background:var(--bg);z-index:2}header{top:0;border-bottom:1px solid var(--line)}.bar,.tabs{display:flex;gap:8px;align-items:center;padding:12px 16px}.bar strong{flex:1;min-width:0;font-size:17px}.bar button{flex-shrink:0}.tabs{bottom:0;border-top:1px solid var(--line);padding-bottom:max(12px,env(safe-area-inset-bottom))}.tabs button{flex:1}
+main{padding:20px 16px 26px;min-width:0}.hero{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:18px}.hero small{display:block;margin-top:4px}h1,h2,h3,p{margin:0}h1{font-size:clamp(24px,6vw,34px);letter-spacing:-.045em}h2{font-size:18px}h3{font-size:14px;color:var(--muted);margin:0 0 8px}small,.muted,dt{color:var(--muted)}small{font-size:13px}
+button,input,select,textarea{font:inherit;color:inherit;border:1px solid var(--line);border-radius:10px;background:var(--raised);min-width:0}button{min-height:44px;padding:8px 12px;font-weight:650;cursor:pointer}button:hover{border-color:var(--muted)}button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}button:disabled{opacity:.5;cursor:default}.primary,[aria-current=page]{background:var(--accent);color:var(--ink);border-color:transparent}.danger{color:var(--warn)}.chip{display:inline-flex;align-items:center;gap:6px;font-size:13px;white-space:nowrap;padding:5px 9px;border-radius:20px;background:var(--raised);color:var(--muted)}.chip.on{color:var(--accent)}.chip::before{content:'•'}
+.card,details{background:var(--surface);border:1px solid var(--line);border-radius:15px;padding:14px;margin-bottom:12px}.card h2{margin-bottom:12px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.grid button{height:54px;line-height:1.16}.gpu{height:auto!important;min-height:88px;text-align:left}.gpu span,.gpu small{display:block}.gpu small{margin-top:5px}.rows{display:grid;gap:8px}.rows button{text-align:left;display:flex;justify-content:space-between;align-items:center;gap:8px}.rows button::after{content:'›';color:var(--muted)}.inline{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.inline button{flex:1}.status{padding:10px 12px;margin-bottom:16px}.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:12px}.stats strong{display:block;font-size:20px;font-variant-numeric:tabular-nums}.graph{display:flex;align-items:flex-end;gap:3px;height:82px;border-bottom:1px solid var(--line);margin:8px 0}.graph i{flex:1;background:var(--accent);opacity:.73;border-radius:3px 3px 0 0}
+summary{cursor:pointer;font-weight:700;min-height:44px;line-height:44px}details{padding:4px 14px 10px}details[open] summary{margin-bottom:6px}dl{margin:0 0 18px}dl:last-child{margin-bottom:8px}.kv{display:grid;grid-template-columns:minmax(100px,35%) minmax(0,1fr);gap:12px;padding:8px 0;border-bottom:1px solid var(--line);align-items:start}dd{margin:0;overflow-wrap:anywhere}dt,dd{font-size:14px}dl button{min-height:32px;padding:3px 8px;font-size:13px}
+dialog{color:var(--text);background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:0;width:min(540px,calc(100% - 24px));max-height:89dvh}dialog::backdrop{background:#000a}dialog form{display:grid;grid-template-rows:auto minmax(0,1fr) auto;max-height:88dvh}.dialog-head,.dialog-foot{padding:14px 16px;display:flex;justify-content:space-between;gap:8px;align-items:center}.dialog-head{border-bottom:1px solid var(--line)}.dialog-foot{border-top:1px solid var(--line);justify-content:flex-end}.dialog-body{padding:16px;overflow:auto}.dialog-body p{margin-bottom:12px}label.field{display:grid;gap:6px;margin:0 0 12px;font-size:14px;color:var(--muted)}input,select,textarea{width:100%;min-height:44px;padding:8px 10px}textarea{min-height:72px;resize:vertical}pre{margin:0 0 12px;padding:10px;background:var(--bg);border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}.notice{min-height:20px;font-size:13px;color:var(--muted)}[hidden]{display:none!important}@media(max-width:380px){.bar,.tabs,main{padding-left:10px;padding-right:10px}.bar button{padding-inline:8px}.stats strong{font-size:17px}}
+dialog form{grid-template-columns:minmax(0,1fr);min-width:0}
+.dialog-head,.dialog-body,.dialog-foot,.field{min-width:0}
+.dialog-head h2{min-width:0;overflow-wrap:anywhere}
+.dialog-head button{flex:none}
+.dialog-foot{flex-wrap:wrap}
+.dialog-foot button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+@media(max-width:480px){.dialog-foot{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.dialog-foot button:nth-child(3){grid-column:1/-1}}
+.switch{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:48px;border-bottom:1px solid var(--line);margin-bottom:10px}.switch input{width:22px;height:22px;min-height:0;accent-color:var(--accent)}fieldset{margin:0 0 14px;padding:10px 12px 2px;border:1px solid var(--line);border-radius:12px;min-width:0}legend{padding:0 6px;color:var(--text);font-weight:700}.card,details{border-radius:6px}.bar button,.rows button,input,select,textarea{border-radius:4px}
+.tabs{gap:0}.tabs button{border:0;border-top:2px solid transparent;border-radius:0;background:transparent;color:var(--muted)}
+.tabs button[aria-current=page]{color:var(--accent);border-top-color:var(--accent)}
+.gpu-list{display:grid;gap:1px;background:var(--line);border-radius:4px;overflow:hidden}
+.gpu-list .gpu{background:var(--surface);border:0;border-radius:0;min-height:54px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.gpu-list .gpu span{color:var(--accent)}.gpu-list .gpu small{margin:0;text-align:right}
+</style>
+<div class="app">
+<header><div class="bar"><button data-page="rigs" id="back">‹ Риги</button><strong>YaCucumber</strong><button data-page="settings">Настройки</button><button data-panel="refresh" aria-label="Обновить статус" title="Обновить статус">↻</button></div></header>
+<main id="main"></main>
+<nav class="tabs" aria-label="Риг"><button data-page="cards">Карты</button><button data-page="sheets">Листы</button><button data-page="actions">Действия</button></nav>
+</div>
+<dialog id="dialog"><form method="dialog"><div class="dialog-head"><h2 id="dialog-title"></h2><button value="close" aria-label="Закрыть">×</button></div><div id="dialog-body" class="dialog-body"></div><div id="dialog-foot" class="dialog-foot"></div></form></dialog>
+<script>
+const main=document.querySelector('#main'), dialog=document.querySelector('#dialog');
+const rigs=[{name:'cucumber01',online:true,gpus:['Radeon RX 6700 XT','GeForce RTX 4060']},{name:'cucumber02',online:false,gpus:['Radeon HD 8330']}];
+let rig=rigs[0],page='cards',last='', theme='Как в системе', previousPage='cards';
+let watchdog={enabled:false,thermal:true,temperature:80,rate:false,scope:'miner',
+  minerRate:7,minerUnit:'GH/s',algoRate:7,algoUnit:'GH/s',unusedMinerRate:0,unusedAlgoRate:0,restart:3,rebootOnLow:false,reboot:5,
+  gpuError:false,skipOffline:true,loadOn:false,load:4,asrOn:false,asr:95,sharesOn:false,shares:10,
+  powerOn:false,minPower:180,maxPower:450,powerAction:'Перезагрузить риг'};
+let fan={enabled:false,mode:'Автоматический',fixed:45,min:31,max:95,core:60,memory:70,
+  critical:80,criticalAction:'Остановить майнер',rebootOnError:false,smart:true};
+const cardRate=i=>rig.online?['21,4 MH/s','26,8 MH/s'][i]:'—';
+const walletNames=['PROX SafeTrade'];
+const row=(title,id)=>`<button type="button" data-panel="${id}">${title}</button>`;
+const field=(label,value='',type='text')=>`<label class="field">${label}<input type="${type}" value="${value}"></label>`;
+const card=(title,body)=>`<section class="card"><h2>${title}</h2>${body}</section>`;
+const kv=(name,value)=>`<div class="kv"><dt>${name}</dt><dd>${value}</dd></div>`;
+const group=(name,rows)=>`<h3>${name}</h3><dl>${rows.map(x=>kv(...x)).join('')}</dl>`;
+const copy=(value,label='Копировать')=>`<button type="button" data-copy="${value}">${label}</button>`;
+const hero=()=>`<div class="hero"><div><h1>${rig.name}</h1><small>${rig.online?'Работает 2 ч 22 мин':'Отчёт от 29 ноября, 15:32'}</small></div><span class="chip ${rig.online?'on':''}">${rig.online?'На связи':'Нет связи'}</span></div>`;
+const system=()=>`<details><summary>Система</summary>
+${group('Оборудование',[['Процессор','AMD Ryzen 5 5600 · 12 потоков'],['Плата','MSI B550-A PRO'],['BIOS','7C56vAH'],['Накопитель','USB Disk 3.0 · 29 ГиБ'],['Системный раздел','/dev/sdb2']])}
+${group('ПО',[['ОС','Debian 13 · x86-64'],['Ядро','6.12.118+deb13-amd64'],['Драйвер AMD','amdgpu'], ...(rig.online?[['Драйвер NVIDIA','610.43.03']]:[])])}
+${group('Ресурсы',[['Температура CPU','50 °C'],['Нагрузка 1 / 5 / 15 мин','0,01 / 0,01 / 0,00'],['Свободно ОЗУ','6,8 из 7,2 ГиБ'],['Свободно на диске','23,2 из 25,9 ГиБ']])}
+${group('Сеть',[['Внешний IPv4',`<span class="inline">203.0.113.42 ${copy('203.0.113.42')}</span>`],['Локальный IP','192.168.0.114'],['Интерфейс','wlo1'],['MAC','02:00:5e:10:00:00']])}</details>`;
+const stats=()=>card('Майнер',rig.online?`<div class="stats"><div><small>Хешрейт</small><strong>48,2 MH/s</strong></div><div><small>Принято</small><strong>184</strong></div><div><small>Отклонено</small><strong>2</strong></div></div><div class="graph" role="img" aria-label="Пример графика хешрейта">${[15,28,47,58,81,74,76,70,79,82,72,77,68,74,82,76,71,77,78,83,78,75,76,82].map(n=>`<i style="height:${n}%"></i>`).join('')}</div><small>12:00 — 15:30</small>`:'<p class="muted">Служба остановлена</p>');
+function render(next=page){
+  page=next; document.querySelector('#back').hidden=page==='rigs';
+  document.querySelector('.tabs').hidden=['rigs','settings'].includes(page);
+  document.querySelectorAll('.tabs button').forEach(b=> b.dataset.page===page?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'));
+  if(page==='rigs'){main.innerHTML=`<div class="hero"><h1>Риги</h1></div><div class="rows">${rigs.map((r,i)=>`<button data-rig="${i}">${r.name}<span class="chip ${r.online?'on':''}">${r.online?'На связи':'Нет связи'}</span></button>`).join('')}</div>`;return}
+  if(page==='settings'){main.innerHTML=`<div class="hero"><h1>Настройки</h1><button data-panel="settingsBack">Назад</button></div>`+card('Яндекс Диск',`<p class="status chip on">Подключён</p>${field('Client ID','demo-client-id')}<div class="rows">${row('Войти через Яндекс ID','login')}${row('Проверить доступ','access')}${row('Ввести токен вручную','token')}${row('Удалить токен с телефона','deleteToken')}</div>`)+card('Оформление',`<label class="field">Тема<select id="theme">${['Как в системе','Светлая','Тёмная'].map(t=>`<option ${t===theme?'selected':''}>${t}</option>`).join('')}</select></label>`);return}
+  const cardScreen=card('Видеокарты',`<div class="gpu-list">${rig.gpus.map((gpu,i)=>`<button class="gpu" data-panel="gpu${i}"><span>${gpu}</span><small>${i?54:50} °C · ${i?84:rig.online?105:'—'} Вт</small><small>Хешрейт · ${cardRate(i)}</small></button>`).join('')}</div>`)+stats()+system();
+  const sheets=card('Активный полётный лист','<p>Proxima · ForgeMiner</p><small>PROX SafeTrade</small>')
+    +card('Управление',`<div class="rows">${row('Создать полётный лист','sheet')}${row('Редактировать лист','editSheet')}${row('Кошельки','wallets')}</div>`);
+  const actions=card('Майнер',`<div class="grid"><button class="primary" data-panel="start">Запустить</button><button data-panel="stop">Остановить</button><button data-panel="restart">Перезапустить</button></div>`)
+    +card('Питание рига',`<div class="grid"><button data-panel="reboot">Перезагрузить риг</button><button class="danger" data-panel="poweroff">Выключить риг</button></div>`)
+    +card('Watchdog',`<div class="rows">${row(watchdog.enabled&&(watchdog.thermal||watchdog.rate||watchdog.gpuError||watchdog.loadOn||watchdog.asrOn||watchdog.sharesOn||watchdog.powerOn)?'Включён · настройки':'Выключен · настройки','watchdog')}</div>`)
+    +card('Управление ригом',`<div class="rows">${row('Автофан','autofan')}${row('Обслуживание','maintenance')}${row('Команда через Яндекс Диск','disk')}${row('SSH-консоль','ssh')}</div>`)
+    +card('Журналы',`<div class="rows">${row('Логи майнера','minerLog')}${row('Журнал агента','journal')}</div>`);
+  main.innerHTML=hero()+({cards:cardScreen,sheets,actions}[page]);
+}
+function open(title,body,buttons=''){
+  document.querySelector('#dialog-title').textContent=title;
+  document.querySelector('#dialog-body').innerHTML=body+'<div class="notice" aria-live="polite"></div>';
+  document.querySelector('#dialog-foot').innerHTML='<button value="close">Закрыть</button>'+buttons;
+  if(!dialog.open) dialog.showModal();
+  document.querySelector('#dialog-body').scrollTop=0;
+}
+const action=(title,id)=>`<button type="button" class="primary" data-panel="${id}">${title}</button>`;
+const send=(label)=>{last=label;open('Ответ команды',`<p>${label}</p><pre>Команда завершилась · код выхода 0</pre>`,'');};
+const sheetFields=(edit)=>field('Название',edit?'Proxima':'')+field('Майнер',edit?'ForgeMiner':'')+field('Установочный URL')+field('Алгоритм',edit?'prox':'')+field('Кошелёк',edit?walletNames[0]:'')+`<div class="rows" style="margin-bottom:12px">${row('Выбрать кошелёк','walletPicker')}</div>`+field('Шаблон воркера','%WAL%.%WORKER_NAME%')+'<label class="field">Пулы<textarea placeholder="По одному адресу на строку"></textarea></label>'+field('Пароль','x','password')+'<label class="field">Параметры запуска<textarea></textarea></label>';
+const confirmations={start:'Запустить майнер',stop:'Остановить майнер',restart:'Перезапустить майнер',reboot:'Перезагрузить риг',poweroff:'Выключить риг',diagnostics:'Диагностика рига',wifi:'Установить Wi-Fi и прошивки',ntp:'Включить синхронизацию времени',sshOn:'Запустить SSH на риге',sshOff:'Остановить SSH на риге'};
+const optionField=(label,key,value,choices)=>`<label class="field">${label}<select data-key="${key}">${choices.map(([id,name])=>`<option value="${id}" ${id===value?'selected':''}>${name}</option>`).join('')}</select></label>`;
+const selectField=(label,key,value,choices)=>optionField(label,key,value,choices.map(choice=>[choice,choice]));
+const numberField=(label,key,value,min,max,step='1')=>`<label class="field">${label}<input data-key="${key}" type="number" value="${value}" min="${min}" max="${max}" step="${step}"></label>`;
+const switchField=(label,key,on)=>`<label class="switch">${label}<input data-key="${key}" role="switch" type="checkbox" ${on?'checked':''}></label>`;
+const formSection=(title,body)=>`<fieldset><legend>${title}</legend>${body}</fieldset>`;
+
+function watchdogForm(){
+  const w=watchdog, units=['H/s','kH/s','MH/s','GH/s','TH/s'];
+  return switchField('Watchdog','enabled',w.enabled)
+    +formSection('Температура',switchField('Остановить майнер при перегреве','thermal',w.thermal)
+      +numberField('Порог любой карты, °C','temperature',w.temperature,1,125))
+    +formSection('Хешрейт',switchField('Проверять минимальный хешрейт','rate',w.rate)
+      +optionField('Порог задаётся','scope',w.scope,[['miner','По майнеру'],['algorithm','По алгоритму']])
+      +`<div data-scope="miner" ${w.scope==='miner'?'':'hidden'}>${numberField('ForgeMiner · минимум','minerRate',w.minerRate,0,1e24,'any')}${selectField('Единица','minerUnit',w.minerUnit,units)}</div>`
+      +`<div data-scope="algorithm" ${w.scope==='algorithm'?'':'hidden'}>${numberField('PROX · минимум','algoRate',w.algoRate,0,1e24,'any')}${selectField('Единица','algoUnit',w.algoUnit,units)}</div>`
+      + `<details><summary>Неиспользуемые профили</summary><div data-scope="miner" ${w.scope==='miner'?'':'hidden'}>${numberField('SRBMiner · минимум, H/s','unusedMinerRate',w.unusedMinerRate,0,1e24,'any')}</div><div data-scope="algorithm" ${w.scope==='algorithm'?'':'hidden'}>${numberField('RandomX · минимум, H/s','unusedAlgoRate',w.unusedAlgoRate,0,1e24,'any')}</div></details>`
+      +numberField('Перезапустить майнер при падении дольше, мин','restart',w.restart,1,120)
+      +switchField('Перезагрузить риг, если перезапуск не помог','rebootOnLow',w.rebootOnLow)
+      +numberField('Ждать восстановления после перезапуска, мин','reboot',w.reboot,1,120))
+    +formSection('GPU и сеть',switchField('Перезагрузить риг при ошибке GPU','gpuError',w.gpuError)
+      +switchField('Не перезагружать риг при потере интернета','skipOffline',w.skipOffline))
+    +formSection('Шары и нагрузка',switchField('Проверять долю принятых шар','asrOn',w.asrOn)
+      +numberField('Минимальная доля принятых шар (ASR), %','asr',w.asr,1,100,'any')
+      +switchField('Следить за временем без новых шар','sharesOn',w.sharesOn)
+      +numberField('Перезапустить майнер после паузы, мин','shares',w.shares,1,120)
+      +switchField('Перезагрузить риг при высокой нагрузке','loadOn',w.loadOn)
+      +numberField('Порог нагрузки за 1 мин (LA)','load',w.load,0.01,10000,'any'))
+    +formSection('Потребление',switchField('Контролировать суммарную мощность GPU','powerOn',w.powerOn)
+      +numberField('Минимум, Вт','minPower',w.minPower,0,100000)
+      +numberField('Максимум, Вт','maxPower',w.maxPower,1,100000)
+      +selectField('Действие вне диапазона','powerAction',w.powerAction,['Перезагрузить риг','Перезапустить майнер','Остановить майнер','Записать в журнал']));
+}
+
+function fanForm(){
+  return switchField('Автофан','enabled',fan.enabled)
+    +formSection('Обороты',selectField('Режим','mode',fan.mode,['Автоматический','Фиксированная скорость'])
+      +numberField('Фиксированная скорость, %','fixed',fan.fixed,0,100)
+      +numberField('Минимальная скорость, %','min',fan.min,0,100)
+      +numberField('Максимальная скорость, %','max',fan.max,0,100)
+      +switchField('Умный режим','smart',fan.smart))
+    +formSection('Температура',numberField('Целевая температура ядра, °C','core',fan.core,1,125)
+      +numberField('Целевая температура памяти, °C','memory',fan.memory,1,125)
+      +numberField('Критическая температура, °C','critical',fan.critical,1,125)
+      +selectField('Действие при перегреве','criticalAction',fan.criticalAction,['Остановить майнер','Выключить риг','Записать в журнал']))
+    +switchField('Перезагрузить риг при ошибке управления вентиляторами','rebootOnError',fan.rebootOnError);
+}
+
+function validateWatchdog(w){
+  if(w.powerOn&&w.minPower>=w.maxPower)return 'Максимальная мощность должна быть больше минимальной.';
+  if(w.rate&&!(w.scope==='miner'?w.minerRate>0:w.algoRate>0))return 'Укажи положительный минимум хешрейта.';
+  return '';
+}
+
+function validateFan(f){
+  if(f.min>f.max)return 'Минимальная скорость должна быть не выше максимальной.';
+  if(f.critical<=Math.max(f.core,f.memory))return 'Критическая температура должна быть выше целевых.';
+  return '';
+}
+
+function saveProtection(config,validate,label){
+  const fields=[...dialog.querySelectorAll('[data-key]')], next={};
+  for(const input of fields){
+    if(input.type==='number'&&(input.value===''||!input.reportValidity())){input.focus();dialog.querySelector('.notice').textContent='Проверь числовые поля.';return;}
+    next[input.dataset.key]=input.type==='checkbox'?input.checked:input.type==='number'?input.valueAsNumber:input.value;
+  }
+  const problem=validate(next);
+  if(problem){dialog.querySelector('.notice').textContent=problem;return;}
+  Object.assign(config,next);
+  last=label;
+  render();
+  open('Ответ рига','<p>Настройки сохранены в макете.</p><small>Демонстрация подтверждения от рига</small>');
+}
+
+function panel(id){
+  if(id.startsWith('send:')){send(id.slice(5));return}
+  if(confirmations[id]){open(confirmations[id]+'?',`<p>${rig.name}</p>`,action('Подтвердить','send:'+confirmations[id]));return}
+  if(id.startsWith('gpu')){
+    const i=Number(id.slice(3));
+    const telemetry=group('Телеметрия',[['Хешрейт карты',cardRate(i)],['Температура',i?'54 °C':'50 °C'],['Потребление',rig.online?(i?'84 Вт':'105 Вт'):'—']]);
+    open(rig.gpus[i],telemetry+(i===1?'<div class="rows">'+row('Частота ядра','core')+row('Частота памяти','memory')+row('Лимит мощности','watts')+'</div>':'<p class="muted">Управление частотами AMD пока недоступно.</p>'));return
+  }
+  switch(id){
+    case 'refresh':render();return;
+    case 'settingsBack':render(previousPage);return;
+    case 'watchdog':open('Watchdog',watchdogForm(),action('Применить','watchdogSave'));return;
+    case 'watchdogSave':saveProtection(watchdog, validateWatchdog, 'Настройки watchdog');return;
+    case 'autofan':open('Автофан',fanForm(),action('Сохранить','autofanSave'));return;
+    case 'autofanSave':saveProtection(fan, validateFan, 'Настройки Автофана');return;
+    case 'maintenance':open('Обслуживание',`<div class="rows">${row('Проверить ответ последней команды','result')}${row('Обновить драйвер по ссылке','driver')}${row('Обновить агент','agent')}${row('Диагностика рига','diagnostics')}${row('Установить Wi-Fi и прошивки','wifi')}${row('Включить синхронизацию времени','ntp')}${row('Запустить SSH на риге','sshOn')}${row('Остановить SSH на риге','sshOff')}</div>`);return;
+    case 'result':open('Ответ последней команды',last?`<p>${last}</p><pre>Команда завершилась · код выхода 0</pre>`:'<p>В макете ещё не отправляли команду.</p>');return;
+    case 'driver':open('Обновить драйвер по ссылке',field('Ссылка или команда')+'<small>nvidia-driver-update или amd-driver-update</small>',action('Продолжить','driverCheck'));return;
+    case 'driverCheck':{const value=document.querySelector('#dialog-body input').value.trim();if(!value){dialog.querySelector('.notice').textContent='Введи ссылку или команду.';return}if(value.includes('amd')||value.includes('radeon')||value.includes('debian.org')){last='Проверка пакетов AMD';open('Пакеты AMD',group('Доступные версии',[['Прошивка AMD','Кандидат из Debian 13'],['Mesa Vulkan','Кандидат из Debian 13'],['Mesa OpenCL','Кандидат из Debian 13']]),action('Установить','send:Установка пакетов AMD'));return}open('Драйвер NVIDIA','<p>Linux x86-64 · версия 610.43.03 в макете</p>',action('Установить','send:Установка NVIDIA'));return}
+    case 'agent':open('Обновить агент',field('Версия','v0.5'),action('Обновить','send:Обновление агента'));return;
+    case 'disk':open('Команда через Яндекс Диск',field('Разрешённая команда','df -h')+`<div class="rows">${row('Добавить команду','alias')}${row('Проверить ответ','result')}</div>`,action('Отправить','send:Команда через Яндекс Диск'));return;
+    case 'alias':open('Добавить команду',field('Название')+'<label class="field">Действие<select><option>Выключить риг</option></select></label>',action('Добавить','send:Новая команда'));return;
+    case 'ssh':open('SSH-консоль',field('Хост','192.0.2.10')+field('Порт','22','number')+field('Пользователь','rig')+field('Отпечаток ключа рига')+field('Пароль','','password'),action('Подключиться','sshConsole'));return;
+    case 'sshConsole':open('SSH-консоль',`<pre>rig@demo:~$ uptime
+15:34:00 up 2:22</pre>${field('Команда')}`,action('Отключиться','ssh'));return;
+    case 'minerLog':open('Логи майнера',field('Путь к файлу','/var/log/miner/pminer/pminer.log')+field('Фильтр')+field('Последние строки','4','number'),action('Запросить','send:Логи майнера'));return;
+    case 'journal':open('Журнал агента','<pre>15:32:14  Агент запущен\n15:32:16  Статус опубликован</pre>');return;
+    case 'sheet':case 'editSheet':open(id==='sheet'?'Новый полётный лист':'Редактировать лист',sheetFields(id==='editSheet'),action('Сохранить черновик','draft')+(rig.online?action('Отправить','send:Полётный лист'):''));return;
+    case 'draft':open('Полётный лист','<p>Черновик сохранён в макете.</p>');return;
+    case 'wallets':case 'walletPicker':open('Кошельки',`<div class="rows">${walletNames.map(n=>row(n,id==='walletPicker'?'editSheet':'walletInfo')).join('')}${row('Новый кошелёк','wallet')}</div>`);return;
+    case 'walletInfo':open('Кошелёк',group('PROX SafeTrade',[['Монета','PROX'],['Адрес','demo-wallet']]));return;
+    case 'wallet':open('Новый кошелёк',field('Название')+field('Монета')+field('Адрес'),action('Сохранить','wallets'));return;
+    case 'core':case 'memory':case 'watts':open({core:'Частота ядра',memory:'Частота памяти',watts:'Лимит мощности'}[id],group('Телеметрия',[['Хешрейт карты',cardRate(1)]])+field(id==='watts'?'Вт':'МГц','','number'),action('Применить','send:Тюнинг')+row('Сбросить','send:Сброс тюнинга'));return;
+    case 'login':open('Войти через Яндекс ID','<p>В приложении здесь откроется окно входа Яндекса.</p>');return;
+    case 'access':open('Доступ к Яндекс Диску','<p>Чтение и запись доступны в примере.</p>');return;
+    case 'token':open('Ввести токен вручную',field('Токен','','password'),action('Сохранить','access'));return;
+    case 'deleteToken':open('Удалить токен с телефона?','<p>Потребуется снова подключить Яндекс Диск.</p>',action('Удалить','login'));return;
+  }
+}
+document.addEventListener('click',async event=>{
+  const b=event.target.closest('button');if(!b)return;
+  if(b.dataset.page){if(b.dataset.page==='settings'&&page!=='settings')previousPage=page;render(b.dataset.page);return}
+  if(b.dataset.rig!==undefined){rig=rigs[Number(b.dataset.rig)];render('cards');return}
+  if(b.dataset.panel){panel(b.dataset.panel);return}
+  if(b.dataset.copy){try{await navigator.clipboard.writeText(b.dataset.copy);b.textContent='Скопировано'}catch{const input=document.createElement('textarea');input.value=b.dataset.copy;document.body.append(input);input.select();b.textContent=document.execCommand('copy')?'Скопировано':'Выдели адрес вручную';input.remove()}}
+});
+document.addEventListener('change',event=>{if(event.target.dataset.key==='scope'){dialog.querySelectorAll('[data-scope]').forEach(section=>{section.hidden=section.dataset.scope!==event.target.value});return}if(event.target.id!=='theme')return;theme=event.target.value;document.documentElement.classList.toggle('light',theme==='Светлая'||(theme==='Как в системе'&&matchMedia('(prefers-color-scheme: light)').matches))});
+render();
+</script>
+</html>
