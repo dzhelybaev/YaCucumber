@@ -1,0 +1,11 @@
+[Unit]
+Description=Expand the YaCucumber USB root filesystem
+ConditionPathExists=!/var/lib/yacucumber/root-grown
+Before=yacucumber-setup.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/usb-grow-root.sh
+
+[Install]
+WantedBy=multi-user.target

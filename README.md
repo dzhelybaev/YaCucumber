@@ -70,9 +70,52 @@ sudo bash image/build-usb.sh yacucumber-usb-amd64.img
 - AMD использует штатный `amdgpu`, прошивку AMD и графический стек Mesa с Vulkan и OpenCL. Поддержку конкретного майнера и ROCm проверяйте отдельно.
 - Для NVIDIA по умолчанию устанавливается драйвер 610.43.03 с открытым модулем ядра из официального установщика NVIDIA, включая `nvidia-smi`, для Turing и новее, в том числе RTX 20/40/50. Он ставится при сборке и доступен при первой загрузке без интернета. Для ручного обновления используйте ссылку NVIDIA или команду `nvidia-driver-update` в APK. Для старых Maxwell/Pascal соберите отдельный образ командой `sudo NVIDIA_PROFILE=legacy bash image/build-usb.sh yacucumber-usb-legacy.img`. Для сборки с одной AMD или встроенной графикой доступен `NVIDIA_PROFILE=none`. UEFI-цепочка сборки не подписана для Secure Boot.
 - В образ входят NetworkManager, `nmtui`, `wpa_supplicant` и прошивки для распространённых адаптеров Intel, Realtek, Atheros, Broadcom и MediaTek/Ralink. `systemd-timesyncd` включён и синхронизирует часы после появления сети.
-- Запишите `.img` на флешку объёмом от 16 ГБ в режиме посекторной записи. При выборе носителя сверьте его объём, поскольку запись сотрёт данные на нём. Откройте раздел `YACONFIG`, заполните `token.txt` и загрузите риг с USB. При первом запуске консоль предложит задать пароль пользователя `rig`. Для настройки Wi-Fi войдите под ним и запустите `sudo nmtui`. После импорта токена удалите заполненный файл с флешки.
+- Запишите `.img` в режиме посекторной записи на флешку, чей фактический объём в байтах больше размера образа. Для стандартного образа 8 ГиБ подойдёт флешка от 16 ГБ. При первом запуске YaCucumber расширит последний системный раздел ext4 на свободное место. При выборе носителя сверьте его объём, поскольку запись сотрёт данные на нём. Откройте раздел `YACONFIG`, заполните `token.txt` и загрузите риг с USB. При первом запуске консоль предложит задать пароль пользователя `rig`. Для настройки Wi-Fi войдите под ним и запустите `sudo nmtui`. После импорта токена удалите заполненный файл с флешки.
 
 Сценарий проверен на синтаксис. Готовый образ, загрузку BIOS/UEFI и работу на реальных GPU ещё предстоит проверить.
+
+### Готовый USB-образ на Windows через Debian WSL 2
+
+Python-сборщик запускает Debian в QEMU и создаёт один `.img` для Legacy BIOS и UEFI. Ниже используется профиль `open` с NVIDIA 610.43.03 для RTX 20-й серии и новее, а AMD (`amdgpu` и Mesa) доступна в том же образе.
+
+1. В PowerShell проверьте, что Debian работает под WSL 2. Если на C: мало места, перенесите **остановленный** Debian на D:. Требуется версия WSL с поддержкой `--move`.
+
+   ```powershell
+   wsl -l -v
+   wsl --shutdown
+   wsl --manage Debian --move D:\WSL\Debian
+   wsl -d Debian
+   ```
+
+   Если Debian уже на D:, достаточно `wsl -d Debian`.
+
+2. Скачайте [Debian 13 Generic amd64 QCOW2](https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2) и [SHA512SUMS](https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS) в корень D:. Если прямой адрес изменился, откройте [каталог Debian](https://cloud.debian.org/images/cloud/trixie/latest/). Скачайте [ZIP исходников YaCucumber v0.6](https://github.com/dzhelybaev/YaCucumber/archive/refs/heads/version/v0.6.zip) и сохраните его как `D:\YaCucumber-v0.6.zip`.
+
+3. В окне **Debian**, где приглашение заканчивается на `$`, установите программы и распакуйте исходники в домашнюю папку Linux:
+
+   ```bash
+   sudo apt update
+   sudo apt install --no-install-recommends unzip python3 qemu-system-x86 qemu-utils xorriso
+   mkdir -p ~/yacucumber-v06
+   cd ~/yacucumber-v06
+   unzip /mnt/d/YaCucumber-v0.6.zip
+   cd YaCucumber-version-v0.6
+   ```
+
+4. Из папки с `image/build-usb.py` запустите сборку. Команда передаёт сборщику ожидаемую SHA-512, которую он проверит перед запуском QEMU:
+
+   ```bash
+   checksum=$(awk '$2 == "debian-13-generic-amd64.qcow2" || $2 == "*debian-13-generic-amd64.qcow2" {print $1; exit}' /mnt/d/SHA512SUMS)
+   test "${#checksum}" -eq 128 && python3 image/build-usb.py yacucumber-amd-nvidia.img \
+     --debian /mnt/d/debian-13-generic-amd64.qcow2 --sha512 "$checksum" \
+     --size-gib 8 --nvidia-profile open --cpus 6
+   ```
+
+   Если строка с контрольной суммой отсутствует, скачайте QCOW2 и список сумм из одного каталога Debian. Сборка использует 6 виртуальных ядер и 3 ГиБ ОЗУ. Без KVM работает эмуляция TCG. Дождитесь сообщения **«Образ сохранён»**. Полная сборка с NVIDIA и загрузка на физическом риге пока не подтверждены.
+
+5. Скопируйте готовый файл в Windows командой `cp yacucumber-amd-nvidia.img /mnt/d/`. Выберите его в Rufus и запишите посекторно на флешку от 16 ГБ. Запись стирает содержимое выбранной флешки. На Legacy BIOS выберите флешку в **Hard Disk Boot Priority**, а на UEFI — пункт `UEFI: <флешка>`. Если включён Secure Boot, для текущей неподписанной UEFI-цепочки его потребуется отключить. При первом запуске введите локальный пароль для `rig`. Системный раздел расширится при наличии свободного места.
+
+На обычном Debian x86-64 порядок тот же, начиная с установки пакетов и распаковки исходников. Хосту нужны Python 3.11+, QEMU и `xorriso`. Сборщик читает QCOW2 с D:, а временные диски и результат создаёт в файловой системе Linux. В сборщике доступны `--size-gib` от 6 до 16 и профили `open`, `legacy` и `none`.
 
 ### ISO на Windows 10 через WSL
 

@@ -9,6 +9,11 @@ if [[ $(uname -m) != x86_64 ]]; then
     echo 'Use an x86-64 Linux host.' >&2
     exit 2
 fi
+size=${YACUCUMBER_SIZE_GIB:-8}
+if [[ ! $size =~ ^([6-9]|1[0-6])$ ]]; then
+    echo 'YACUCUMBER_SIZE_GIB must be an integer from 6 to 16.' >&2
+    exit 2
+fi
 profile=${NVIDIA_PROFILE:-open}
 case "$profile" in
     open|legacy|none) ;;
@@ -34,7 +39,7 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir "$root"
-truncate -s 12G "$work/disk.img"
+truncate -s "${size}G" "$work/disk.img"
 parted --script "$work/disk.img" \
     mklabel gpt \
     mkpart YACONFIG fat32 1MiB 65MiB set 1 msftdata on \
@@ -88,7 +93,7 @@ run apt-get install -y --no-install-recommends \
     amd64-microcode intel-microcode firmware-amd-graphics firmware-intel-graphics \
     firmware-atheros firmware-ath9k-htc firmware-brcm80211 firmware-iwlwifi \
     firmware-libertas firmware-mediatek firmware-realtek firmware-zd1211 \
-    libgl1-mesa-dri mesa-vulkan-drivers mesa-opencl-icd
+    libgl1-mesa-dri mesa-vulkan-drivers mesa-opencl-icd cloud-guest-utils
 
 if [[ $profile == open ]]; then
     version=610.43.03
@@ -134,12 +139,12 @@ elif [[ $profile == legacy ]]; then
 fi
 
 install -m 0644 "$here/../agent/rigdisk.py" "$root/usr/local/lib/rigdisk/rigdisk.py"
-install -m 0755 "$here"/{rigdisk-configure,usb-first-boot.sh} "$root/usr/local/sbin/"
+install -m 0755 "$here"/{rigdisk-configure,usb-first-boot.sh,usb-grow-root.sh} "$root/usr/local/sbin/"
 install -m 0755 "$here/provision-token.sh" "$root/usr/local/lib/rigdisk/provision-token.sh"
-install -m 0644 "$here"/{rigdisk.service,rigdisk-maintenance@.service,yacucumber-token.service,yacucumber-setup.service} "$root/etc/systemd/system/"
+install -m 0644 "$here"/{rigdisk.service,rigdisk-maintenance@.service,yacucumber-token.service,yacucumber-setup.service,yacucumber-grow-root.service} "$root/etc/systemd/system/"
 run useradd --create-home --groups sudo --shell /bin/bash rig
 run systemctl enable NetworkManager.service systemd-timesyncd.service rigdisk.service \
-    yacucumber-token.service yacucumber-setup.service
+    yacucumber-token.service yacucumber-setup.service yacucumber-grow-root.service
 printf '\nGRUB_DISABLE_OS_PROBER=true\n' >> "$root/etc/default/grub"
 run update-initramfs -u -k all
 run grub-install --target=i386-pc "$loop"
