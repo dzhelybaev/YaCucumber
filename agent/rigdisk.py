@@ -59,8 +59,8 @@ MAINTENANCE_SERVICES = {
 DISK_COMMAND_NAME = re.compile(r"[\w][\w ./_=-]{0,119}")
 POWEROFF = ["/usr/bin/systemctl", "poweroff"]
 AGENT_PATH = pathlib.Path("/usr/local/lib/rigdisk/rigdisk.py")
-UPDATE_TOKEN = pathlib.Path("/etc/rigdisk/token")
-UPDATE_KEY = pathlib.Path("/etc/rigdisk/agent-update.pub")
+AGENT_UPDATE_URL = "https://raw.githubusercontent.com/dzhelybaev/YaCucumber/refs/heads/version/{version}/agent/rigdisk.py"
+AGENT_UPDATE_PROFILE = re.compile(r"agent-update-github:(v[0-9]{1,6}\.[0-9]{1,6})")
 UPDATE_DIGEST = re.compile(r"[0-9a-f]{64}")
 DISK_COMMANDS_FILE = pathlib.Path("/etc/rigdisk/disk-commands.json")
 DISK_COMMANDS = {
@@ -660,33 +660,27 @@ def maintenance_result(path, status, output="", exit_code=None):
     atomic(path, json.dumps(result))
 
 
-def update_agent(digest):
-    if not UPDATE_KEY.is_file() or not UPDATE_DIGEST.fullmatch(digest):
-        return False, "Обновление агента не настроено."
+def update_agent(version):
+    if not AGENT_UPDATE_PROFILE.fullmatch("agent-update-github:" + version):
+        return False, "Укажите версию агента в формате v0.5."
+    url = AGENT_UPDATE_URL.format(version=version)
+    try:
+        with urllib.request.urlopen(url, timeout=20) as response:
+            if response.geturl() != url:
+                return False, "GitHub перенаправил загрузку агента. Обновление остановлено."
+            binary = response.read(262145)
+    except urllib.error.HTTPError as error:
+        if error.code in (403, 404):
+            return False, f"Файл агента недоступен на GitHub. Проверьте доступ к ветке version/{version}."
+        raise
+    if not binary or len(binary) > 262144:
+        return False, "Недопустимый размер файла агента."
     previous = AGENT_PATH.read_bytes().decode("utf-8")
-    if hashlib.sha256(previous.encode()).hexdigest() == digest:
+    digest = hashlib.sha256(binary).hexdigest()
+    if previous.encode("utf-8") == binary:
         return True, "Эта версия уже установлена."
-
-    disk = Disk(UPDATE_TOKEN.read_text().strip())
-    source = f"{ROOT}/agent-updates/{digest}"
-    with tempfile.TemporaryDirectory() as directory:
-        package = pathlib.Path(directory)
-        for filename, limit in (("rigdisk.py", 262144), ("rigdisk.py.sig", 8192)):
-            with urllib.request.urlopen(disk.link("download", source + "/" + filename), timeout=20) as response:
-                data = response.read(limit + 1)
-            if not data or len(data) > limit:
-                return False, "Недопустимый размер пакета."
-            (package / filename).write_bytes(data)
-        binary = (package / "rigdisk.py").read_bytes()
-        if hashlib.sha256(binary).hexdigest() != digest:
-            return False, "Контрольная сумма не совпала."
-        verify = subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(UPDATE_KEY),
-                                 "-signature", str(package / "rigdisk.py.sig"), str(package / "rigdisk.py")],
-                                timeout=10, capture_output=True, check=False)
-        if verify.returncode:
-            return False, "Подпись пакета не прошла проверку."
-        source_text = binary.decode("utf-8")
-        compile(source_text, str(AGENT_PATH), "exec")
+    source_text = binary.decode("utf-8")
+    compile(source_text, str(AGENT_PATH), "exec")
 
     heartbeat = STATE / "agent-heartbeat"
     heartbeat.unlink(missing_ok=True)
@@ -952,9 +946,10 @@ def run_maintenance(command_id):
             except (OSError, subprocess.SubprocessError) as error:
                 maintenance_result(path, "failed", "Ошибка загрузки или установки: " + type(error).__name__)
             return
-        if profile.startswith("agent-update:"):
+        update = AGENT_UPDATE_PROFILE.fullmatch(profile)
+        if update:
             try:
-                success, message = update_agent(profile.split(":", 1)[1])
+                success, message = update_agent(update[1])
             except (OSError, ValueError, KeyError, SyntaxError, subprocess.SubprocessError):
                 success, message = False, "Ошибка обновления агента. Проверьте журнал службы обслуживания."
             maintenance_result(path, "done" if success else "failed", message)
@@ -1111,7 +1106,7 @@ def command(disk, rig_id, folder, name):
         if MAINTENANCE_UNIT.is_file() and isinstance(profile, str) and (
                 profile == "diagnostics" or profile in MAINTENANCE_PACKAGES
                 or profile in MAINTENANCE_SERVICES
-                or (profile.startswith("agent-update:") and UPDATE_DIGEST.fullmatch(profile[13:]))
+                or AGENT_UPDATE_PROFILE.fullmatch(profile)
                 or (profile.startswith("disk:") and DISK_COMMAND_NAME.fullmatch(profile[5:]))):
             queue_maintenance(STATE / "maintenance" / name, profile)
         disk.delete(path)
@@ -1194,13 +1189,12 @@ def main():
                 "disk_command_targets": sorted(set(local_disk_commands()) | {"poweroff"})
                 if MAINTENANCE_UNIT.is_file() else [],
                 "agent_digest": agent_digest,
-                "agent_update_supported": MAINTENANCE_UNIT.is_file() and UPDATE_KEY.is_file(),
+                "agent_github_update_supported": MAINTENANCE_UNIT.is_file(),
                 "gpu_power_limits": gpu_power_limits(), "gpu_clocks": gpu_clocks(),
             })
-            if UPDATE_KEY.is_file():
-                heartbeat = STATE / "agent-heartbeat"
-                if not heartbeat.exists() or heartbeat.read_text() != agent_digest:
-                    atomic(heartbeat, agent_digest)
+            heartbeat = STATE / "agent-heartbeat"
+            if not heartbeat.exists() or heartbeat.read_text() != agent_digest:
+                atomic(heartbeat, agent_digest)
             for item in list(disk.files(inbox)):
                 if item["type"] == "file":
                     if not re.fullmatch(r"[0-9a-f]{32}\.json", item["name"]):

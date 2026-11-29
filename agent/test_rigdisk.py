@@ -1,4 +1,3 @@
-import hashlib
 import io
 import json
 import pathlib
@@ -249,34 +248,29 @@ class RemoteAdministrationTest(unittest.TestCase):
     def test_failed_agent_restart_restores_previous_file(self):
         old = "VERSION = 'old'\n"
         new = b"VERSION = 'new'\n"
-        digest = hashlib.sha256(new).hexdigest()
         with tempfile.TemporaryDirectory() as directory:
             state = pathlib.Path(directory)
-            agent, key, token = (state / name for name in ("rigdisk.py", "key.pub", "token"))
+            agent = state / "rigdisk.py"
             agent.write_text(old)
-            key.touch()
-            token.write_text("test-token")
+            response = io.BytesIO(new)
+            url = rigdisk.AGENT_UPDATE_URL.format(version="v0.6")
+            response.geturl = lambda: url
             with (patch.object(rigdisk, "STATE", state),
                   patch.object(rigdisk, "AGENT_PATH", agent),
-                  patch.object(rigdisk, "UPDATE_KEY", key),
-                  patch.object(rigdisk, "UPDATE_TOKEN", token),
-                  patch.object(rigdisk.Disk, "link", return_value="https://disk.example/package"),
-                  patch.object(rigdisk.urllib.request, "urlopen",
-                               side_effect=[io.BytesIO(new), io.BytesIO(b"signature")]),
+                  patch.object(rigdisk.urllib.request, "urlopen", return_value=response) as fetch,
                   patch.object(rigdisk.subprocess, "run") as run):
                 def invoke(args, **kwargs):
-                    if args[0] == "openssl":
-                        self.assertEqual(agent.read_text(), old)
-                        return rigdisk.subprocess.CompletedProcess(args, 0)
-                    installed = agent.read_text()
-                    return rigdisk.subprocess.CompletedProcess(args, int(installed != old))
+                    return rigdisk.subprocess.CompletedProcess(args, int(agent.read_text() != old))
 
                 run.side_effect = invoke
-                ok, _ = rigdisk.update_agent(digest)
+                self.assertFalse(rigdisk.update_agent("../main")[0])
+                fetch.assert_not_called()
+                ok, _ = rigdisk.update_agent("v0.6")
+                fetch.assert_called_once_with(url, timeout=20)
                 self.assertFalse(ok)
                 self.assertEqual(agent.read_text(), old)
                 self.assertEqual((state / "agent-previous.py").read_text(), old)
-                self.assertEqual(run.call_count, 3)
+                self.assertEqual(run.call_count, 2)
 
 
 class ExtendedFlightSheetTest(unittest.TestCase):

@@ -522,7 +522,7 @@ public class MainActivity extends Activity {
         settingsButton(cards, "Обслуживание").setOnClickListener(view ->
                 showMaintenance(id, name, online(rig), rig.optBoolean("maintenance_supported"),
                         rig.optBoolean("ssh_service_supported"), rig.optString("agent_digest"),
-                        rig.optBoolean("agent_update_supported"), rig.optBoolean("nvidia_runfile_supported"),
+                        rig.optBoolean("agent_github_update_supported"), rig.optBoolean("nvidia_runfile_supported"),
                         rig.optBoolean("nvidia_runfile_auto_checksum")));
         settingsButton(cards, "Команда через Яндекс Диск").setOnClickListener(view ->
                 showDiskCommand(id, name, rig.optJSONArray("disk_commands"),
@@ -1261,19 +1261,22 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void showAgentUpdate(String id, String name, String current) {
+    private void showAgentUpdate(String id, String name) {
         LinearLayout form = editorForm();
-        form.addView(label("Текущая версия (SHA-256)\n" + current, 14));
-        EditText version = editorField(form, "SHA-256 подписанной версии", 64);
+        EditText version = editorField(form, "Версия агента, например v0.5", 14);
+        version.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        version.setText("v0.5");
+        version.setSelectAllOnFocus(true);
+        form.addView(label("Риг скачает агент из ветки выбранной версии на GitHub.", 14));
         AlertDialog dialog = editor("Обновить агент · " + name, form, "Обновить");
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            String digest = version.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
-            if (!digest.matches("[0-9a-f]{64}")) {
-                version.setError("Введите 64 шестнадцатеричных символа.");
+            String value = version.getText().toString().trim();
+            if (!value.matches("v[0-9]{1,6}\\.[0-9]{1,6}")) {
+                version.setError("Введите версию в формате v0.5.");
                 return;
             }
             dialog.dismiss();
-            sendMaintenance(id, name, "agent-update:" + digest);
+            sendMaintenance(id, name, "agent-update-github:" + value);
         });
     }
 
@@ -1323,9 +1326,9 @@ public class MainActivity extends Activity {
             update.setEnabled(online && agentUpdateSupported);
             update.setOnClickListener(view -> {
                 dialog.dismiss();
-                showAgentUpdate(id, name, agentDigest);
+                showAgentUpdate(id, name);
             });
-            if (!agentUpdateSupported) form.addView(label("На риге нужен ключ проверки обновлений.", 14));
+            if (!agentUpdateSupported) form.addView(label("Один раз обновите агент вручную, чтобы включить обновление с GitHub.", 14));
         }
         for (int i = 0; i < MAINTENANCE_PROFILES.length; i++) {
             String profile = MAINTENANCE_PROFILES[i];
