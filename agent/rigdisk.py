@@ -1,5 +1,7 @@
 import fcntl
 import hashlib
+import http.client
+import ipaddress
 import json
 import math
 import os
@@ -258,14 +260,74 @@ def root_disk():
                 if disk not in disks:
                     disks.append(disk)
             entries.extend(item.get("children", []))
-    usage = shutil.disk_usage("/")
-    return {"source": source, "free": usage.free, "total": usage.total, "disks": disks}
+    return {"source": source, "disks": disks}
 
 
-def system_status():
+def public_ipv4():
+    try:
+        with urllib.request.urlopen("https://api.ipify.org", timeout=3) as response:
+            address = ipaddress.IPv4Address(response.read(64).decode("ascii").strip())
+        if address.is_global and not address.is_multicast:
+            return str(address)
+    except (OSError, ValueError, http.client.HTTPException):
+        pass
+    return None
+
+
+def system_inventory():
     dmi = pathlib.Path("/sys/class/dmi/id")
     cpu_info = system_text("/proc/cpuinfo")
     match = re.search(r"^model name\s*:\s*(.+)$", cpu_info, re.MULTILINE)
+    drivers = {}
+    for device in pathlib.Path("/sys/bus/pci/devices").glob("*"):
+        if not system_text(device / "class").startswith("0x03"):
+            continue
+        try:
+            driver = (device / "driver").readlink().name
+        except OSError:
+            continue
+        version = system_text(pathlib.Path("/sys/module") / driver / "version")
+        drivers[driver] = version or None
+
+    graphics_packages = {}
+    if "amdgpu" in drivers or "radeon" in drivers:
+        for package in ("mesa-vulkan-drivers", "mesa-opencl-icd"):
+            installed = system_command("dpkg-query", "-W", "-f=${Status}\t${Version}", package)
+            status, _, version = installed.partition("\t")
+            if status == "install ok installed" and version:
+                graphics_packages[package] = version
+
+    try:
+        os_name = platform.freedesktop_os_release().get("PRETTY_NAME", platform.system())
+    except OSError:
+        os_name = platform.system()
+    return {
+        "os": os_name, "kernel": platform.release(), "arch": platform.machine(),
+        "cpu": match[1].strip() if match else platform.processor(),
+        "cpu_threads": os.cpu_count(), "storage": root_disk(),
+        "board_vendor": system_text(dmi / "board_vendor"),
+        "board_model": system_text(dmi / "board_name"),
+        "bios_version": system_text(dmi / "bios_version"),
+        "bios_date": system_text(dmi / "bios_date"),
+        "gpu_drivers": drivers, "graphics_packages": graphics_packages,
+    }
+
+
+def publish_system_inventory(disk, rig, boot_id):
+    path = rig + "/system.json"
+    try:
+        snapshot = disk.read(path)
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+        snapshot = None
+    if (isinstance(snapshot, dict) and snapshot.get("boot_id") == boot_id
+            and isinstance(snapshot.get("inventory"), dict)):
+        return
+    disk.write(path, {"boot_id": boot_id, "inventory": system_inventory()})
+
+
+def system_status():
     memory = {}
     for line in system_text("/proc/meminfo").splitlines():
         key, _, value = line.partition(":")
@@ -287,25 +349,6 @@ def system_status():
             except ValueError:
                 continue
 
-    drivers = {}
-    for device in pathlib.Path("/sys/bus/pci/devices").glob("*"):
-        if not system_text(device / "class").startswith("0x03"):
-            continue
-        try:
-            driver = (device / "driver").readlink().name
-        except OSError:
-            continue
-        version = system_text(pathlib.Path("/sys/module") / driver / "version")
-        drivers[driver] = version or None
-
-    graphics_packages = {}
-    if "amdgpu" in drivers or "radeon" in drivers:
-        for package in ("mesa-vulkan-drivers", "mesa-opencl-icd"):
-            installed = system_command("dpkg-query", "-W", "-f=${Status}\t${Version}", package)
-            status, _, version = installed.partition("\t")
-            if status == "install ok installed" and version:
-                graphics_packages[package] = version
-
     addresses = []
     try:
         interfaces = json.loads(system_command("ip", "-j", "address", "show", "up", "scope", "global"))
@@ -317,21 +360,13 @@ def system_status():
                                   "mac": entry.get("address")})
     except (ValueError, TypeError):
         pass
-    try:
-        os_name = platform.freedesktop_os_release().get("PRETTY_NAME", platform.system())
-    except OSError:
-        os_name = platform.system()
+    usage = shutil.disk_usage("/")
     return {
-        "os": os_name, "kernel": platform.release(), "arch": platform.machine(),
-        "cpu": match[1].strip() if match else platform.processor(),
-        "cpu_threads": os.cpu_count(), "cpu_temp_c": max(cpu_temps, default=None),
+        "cpu_temp_c": max(cpu_temps, default=None),
         "load": os.getloadavg(), "memory_total": memory.get("MemTotal"),
-        "memory_available": memory.get("MemAvailable"), "storage": root_disk(),
-        "board_vendor": system_text(dmi / "board_vendor"),
-        "board_model": system_text(dmi / "board_name"),
-        "bios_version": system_text(dmi / "bios_version"),
-        "bios_date": system_text(dmi / "bios_date"),
-        "gpu_drivers": drivers, "graphics_packages": graphics_packages, "network": addresses[:12],
+        "memory_available": memory.get("MemAvailable"),
+        "storage": {"free": usage.free, "total": usage.total},
+        "network": addresses[:12],
     }
 
 
@@ -699,9 +734,14 @@ def publish_poweroff(disk, rig, name, expires):
 def nvidia_runfile_request(payload):
     url, checksum = payload.get("url"), payload.get("sha256")
     match = NVIDIA_RUNFILE.fullmatch(url) if isinstance(url, str) else None
-    if not match or not isinstance(checksum, str) or not UPDATE_DIGEST.fullmatch(checksum):
+    if not match:
         return None
-    return {"url": url, "sha256": checksum, "version": match["version"]}
+    request = {"url": url, "version": match["version"]}
+    if "sha256" in payload:
+        if not isinstance(checksum, str) or not UPDATE_DIGEST.fullmatch(checksum):
+            return None
+        request["sha256"] = checksum
+    return request
 
 
 class NvidiaRedirect(urllib.request.HTTPRedirectHandler):
@@ -712,6 +752,20 @@ class NvidiaRedirect(urllib.request.HTTPRedirectHandler):
                 or target.port not in (None, 443)):
             raise ValueError("Недопустимое перенаправление NVIDIA.")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def nvidia_published_checksum(opener, url):
+    path = urllib.parse.urlsplit(url).path
+    filename = path.rsplit("/", 1)[-1].encode("ascii")
+    try:
+        with opener.open("https://download.nvidia.com" + path + ".sha256sum", timeout=25) as response:
+            body = response.read(4097)
+    except (OSError, http.client.HTTPException) as error:
+        raise ValueError("Не удалось получить контрольную сумму с сайта NVIDIA.") from error
+    match = re.fullmatch(rb"([0-9a-fA-F]{64}) [ *]" + re.escape(filename), body.strip())
+    if len(body) > 4096 or not match:
+        raise ValueError("Сайт NVIDIA вернул неверную контрольную сумму установщика.")
+    return match[1].decode("ascii").lower()
 
 
 def nvidia_install_preflight():
@@ -752,7 +806,7 @@ def run_nvidia_install(path, request):
     driver = request.get("driver")
     expected = nvidia_runfile_request(driver) if isinstance(driver, dict) else None
     if not expected:
-        raise ValueError("Укажите официальный URL NVIDIA и SHA-256 установщика.")
+        raise ValueError("Укажите официальный HTTPS-адрес установщика NVIDIA.")
     for sibling in path.parent.glob("*.json"):
         if sibling != path and json.loads(sibling.read_text()).get("status") == "reboot-required":
             raise ValueError("Сначала перезагрузите риг для проверки предыдущей установки.")
@@ -762,6 +816,9 @@ def run_nvidia_install(path, request):
         digest = hashlib.sha256()
         size = 0
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NvidiaRedirect())
+        checksum = nvidia_published_checksum(opener, expected["url"])
+        if "sha256" in expected and expected["sha256"] != checksum:
+            raise ValueError("Переданная контрольная сумма SHA-256 отличается от опубликованной NVIDIA.")
         with opener.open(expected["url"], timeout=25) as response, file.open("wb") as output:
             for chunk in iter(lambda: response.read(1024**2), b""):
                 size += len(chunk)
@@ -769,7 +826,7 @@ def run_nvidia_install(path, request):
                     raise ValueError("Размер установщика превышает 2 ГиБ.")
                 digest.update(chunk)
                 output.write(chunk)
-        if digest.hexdigest() != expected["sha256"]:
+        if digest.hexdigest() != checksum:
             raise ValueError("Контрольная сумма SHA-256 не совпала.")
         nvidia_install_preflight()
         with tempfile.TemporaryFile() as log:
@@ -1097,6 +1154,10 @@ def main():
     agent_digest = hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest()
     ready = False
     delay = 15
+    external_ip = None
+    next_ip_check = 0
+    boot_id = linux_boot_id()
+    inventory_published = False
     while True:
         try:
             if not ready:
@@ -1108,17 +1169,26 @@ def main():
             miner = miner_status()
             flight_sheet = active_flight_sheet()
             stats, history = miner_telemetry(flight_sheet, miner == "active", int(time.time()))
+            if time.monotonic() >= next_ip_check:
+                external_ip = public_ipv4()
+                next_ip_check = time.monotonic() + (300 if external_ip else 60)
+            if boot_id and not inventory_published:
+                publish_system_inventory(disk, rig, boot_id)
+                inventory_published = True
+            system = system_status()
+            system["public_ipv4"] = external_ip
             disk.write(rig + "/status.json", {
                 "id": rig_id, "name": socket.gethostname(), "seen": int(time.time()),
                 "uptime": uptime(), "miner": miner, "gpu": gpu, "gpu_ids": gpu_ids,
                 "miner_stats": stats, "hashrate_history": history,
                 "journal": service_journal(token),
-                "system": system_status(),
+                "system": system, "system_boot_id": boot_id,
                 "flight_sheet_supported": True, "flight_sheet": flight_sheet,
                 "maintenance_supported": MAINTENANCE_UNIT.is_file(),
                 "extended_flight_sheet_supported": True,
                 "ssh_service_supported": MAINTENANCE_UNIT.is_file(),
                 "nvidia_runfile_supported": MAINTENANCE_UNIT.is_file(),
+                "nvidia_runfile_auto_checksum": MAINTENANCE_UNIT.is_file(),
                 "miner_log_supported": MAINTENANCE_UNIT.is_file(),
                 "disk_commands": sorted(disk_commands()) if MAINTENANCE_UNIT.is_file() else [],
                 "disk_command_targets": sorted(set(local_disk_commands()) | {"poweroff"})

@@ -8,6 +8,7 @@ import android.content.res.Configuration;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.WindowManager;
+import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -20,13 +21,20 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import javax.net.ssl.HttpsURLConnection;
 
 public class MainActivity extends Activity {
+    private static final String NVIDIA_UPDATE_COMMAND = "nvidia-driver-update";
+    private static final String NVIDIA_LINUX_DOWNLOADS = "https://download.nvidia.com/XFree86/Linux-x86_64/";
     private static final String[] MAINTENANCE_PROFILES = {
             "diagnostics", "wifi", "time", "amd", "nvidia-open", "nvidia-legacy", "ssh-start", "ssh-stop"
     };
@@ -514,10 +522,12 @@ public class MainActivity extends Activity {
         settingsButton(cards, "Обслуживание").setOnClickListener(view ->
                 showMaintenance(id, name, online(rig), rig.optBoolean("maintenance_supported"),
                         rig.optBoolean("ssh_service_supported"), rig.optString("agent_digest"),
-                        rig.optBoolean("agent_update_supported"), rig.optBoolean("nvidia_runfile_supported")));
+                        rig.optBoolean("agent_update_supported"), rig.optBoolean("nvidia_runfile_supported"),
+                        rig.optBoolean("nvidia_runfile_auto_checksum")));
         settingsButton(cards, "Команда через Яндекс Диск").setOnClickListener(view ->
                 showDiskCommand(id, name, rig.optJSONArray("disk_commands"),
-                        rig.optJSONArray("disk_command_targets")));
+                        rig.optJSONArray("disk_command_targets"),
+                        online(rig) && rig.optBoolean("nvidia_runfile_auto_checksum")));
         settingsButton(cards, "SSH · Выполнить команду").setOnClickListener(view ->
                 startActivity(new android.content.Intent(this, SshActivity.class)
                         .putExtra("rig", id).putExtra("name", name).putExtra("dark", darkTheme)));
@@ -717,26 +727,38 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.topMargin = dp(10);
         cards.addView(panel, params);
-        TextView heading = label(online(rig) ? "Система" : "Система · последние данные", 17);
-        heading.setTypeface(null, android.graphics.Typeface.BOLD);
-        panel.addView(heading);
+        String key = "system-expanded-" + rig.optString("id");
+        boolean expanded = preferences.getBoolean(key, false);
+        String title = online(rig) ? "Система" : "Система · последние данные";
+        Button heading = compactButton((expanded ? "▾ " : "▸ ") + title, false);
+        panel.addView(heading, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout details = new LinearLayout(this);
+        details.setOrientation(LinearLayout.VERTICAL);
+        details.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        panel.addView(details);
+        heading.setOnClickListener(view -> {
+            boolean open = details.getVisibility() != View.VISIBLE;
+            details.setVisibility(open ? View.VISIBLE : View.GONE);
+            heading.setText((open ? "▾ " : "▸ ") + title);
+            preferences.edit().putBoolean(key, open).apply();
+        });
 
         JSONArray averages = system.optJSONArray("load");
         if (averages != null && averages.length() >= 3) {
-            systemLine(panel, "Нагрузка за 1 / 5 / 15 мин",
+            systemLine(details, "Нагрузка за 1 / 5 / 15 мин",
                     String.format(java.util.Locale.getDefault(), "%.2f / %.2f / %.2f",
                             averages.optDouble(0), averages.optDouble(1), averages.optDouble(2)));
         }
         double temperature = system.optDouble("cpu_temp_c");
         if (Double.isFinite(temperature)) {
-            systemLine(panel, "Температура CPU", String.format(java.util.Locale.getDefault(),
+            systemLine(details, "Температура CPU", String.format(java.util.Locale.getDefault(),
                     "%.0f °C", temperature));
         }
-        systemLine(panel, "Доступно ОЗУ", storageValue(system, "memory_available", "memory_total"));
+        systemLine(details, "Доступно ОЗУ", storageValue(system, "memory_available", "memory_total"));
         JSONObject storage = system.optJSONObject("storage");
         if (storage != null) {
-            systemLine(panel, "Свободно на системном разделе", storageValue(storage, "free", "total"));
-            systemLine(panel, "Системный раздел", storage.optString("source", ""));
+            systemLine(details, "Свободно на системном разделе", storageValue(storage, "free", "total"));
+            systemLine(details, "Системный раздел", storage.optString("source", ""));
             JSONArray drives = storage.optJSONArray("disks");
             if (drives != null) {
                 for (int i = 0; i < drives.length(); i++) {
@@ -748,37 +770,45 @@ public class MainActivity extends Activity {
                     if (size >= 0) description += " · " + gibibytes(size);
                     String transport = drive.optString("transport", "");
                     if (!transport.isEmpty() && !drive.isNull("transport")) description += " · " + transport;
-                    systemLine(panel, "Накопитель", description);
+                    systemLine(details, "Накопитель", description);
                 }
             }
         }
         String cpu = system.optString("cpu", "");
         int threads = system.optInt("cpu_threads");
         if (threads > 0) cpu += (cpu.isEmpty() ? "" : " · ") + threads + " лог. CPU";
-        systemLine(panel, "Процессор", cpu);
-        systemLine(panel, "Материнская плата",
+        systemLine(details, "Процессор", cpu);
+        systemLine(details, "Материнская плата",
                 (system.optString("board_vendor") + " " + system.optString("board_model")).trim());
-        systemLine(panel, "BIOS",
+        systemLine(details, "BIOS",
                 (system.optString("bios_version") + " " + system.optString("bios_date")).trim());
-        systemLine(panel, "ОС", (system.optString("os") + " " + system.optString("arch")).trim());
+        systemLine(details, "ОС", (system.optString("os") + " " + system.optString("arch")).trim());
         String kernel = system.optString("kernel", "");
-        systemLine(panel, "Ядро", kernel);
+        systemLine(details, "Ядро", kernel);
         JSONObject drivers = system.optJSONObject("gpu_drivers");
         if (drivers != null) {
             for (var names = drivers.keys(); names.hasNext();) {
                 String driver = names.next();
                 String version = drivers.isNull(driver) ? "" : drivers.optString(driver);
                 String information = version.isEmpty() ? " · версия модуля недоступна" : " · " + version;
-                systemLine(panel, "Драйвер GPU", driver + information);
+                systemLine(details, "Драйвер GPU", driver + information);
             }
         }
         JSONObject graphics = system.optJSONObject("graphics_packages");
         if (graphics != null) {
             for (var names = graphics.keys(); names.hasNext();) {
                 String packageName = names.next();
-                systemLine(panel, packageName, graphics.optString(packageName));
+                systemLine(details, packageName, graphics.optString(packageName));
             }
         }
+        String externalIp = system.isNull("public_ipv4") ? "" : system.optString("public_ipv4");
+        systemLine(details, "Внешний IPv4", externalIp.isEmpty() ? "недоступен" : externalIp);
+        if (!externalIp.isEmpty()) {
+            Button copyIp = compactButton("Скопировать внешний IP", false);
+            details.addView(copyIp);
+            copyIp.setOnClickListener(view -> copyText("Внешний IPv4", externalIp));
+        }
+
         JSONArray network = system.optJSONArray("network");
         if (network != null) {
             for (int i = 0; i < network.length(); i++) {
@@ -788,8 +818,8 @@ public class MainActivity extends Activity {
                 if (ips == null) continue;
                 java.util.ArrayList<String> addresses = new java.util.ArrayList<>();
                 for (int j = 0; j < ips.length(); j++) addresses.add(ips.optString(j));
-                systemLine(panel, "IP · " + iface.optString("name"), String.join(" · ", addresses));
-                if (!iface.isNull("mac")) systemLine(panel, "MAC", iface.optString("mac"));
+                systemLine(details, "Локальный IP · " + iface.optString("name"), String.join(" · ", addresses));
+                if (!iface.isNull("mac")) systemLine(details, "MAC", iface.optString("mac"));
             }
         }
     }
@@ -1145,7 +1175,8 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Отмена", null).setPositiveButton(action, null).show();
     }
 
-    private void showDiskCommand(String id, String name, JSONArray available, JSONArray targets) {
+    private void showDiskCommand(String id, String name, JSONArray available, JSONArray targets,
+                                 boolean canInstallNvidia) {
         if (busy || disk == null) return;
         LinearLayout form = editorForm();
         String last = preferences.getString("disk-command-" + id, "");
@@ -1162,23 +1193,23 @@ public class MainActivity extends Activity {
                 showAddDiskCommand(id, name, targets);
             });
         }
-        if (available == null || available.length() == 0) {
-            form.addView(label("Обновите агент рига и дождитесь нового статуса.", 14));
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
-            return;
-        }
         EditText input = editorField(form, "Команда", 120);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         input.setSaveEnabled(false);
         form.addView(label("Доступные команды", 14));
         java.util.Set<String> allowed = new java.util.HashSet<>();
-        for (int i = 0; i < available.length(); i++) {
+        settingsButton(form, NVIDIA_UPDATE_COMMAND).setOnClickListener(view -> input.setText(NVIDIA_UPDATE_COMMAND));
+        for (int i = 0; available != null && i < available.length(); i++) {
             String value = available.optString(i);
             if (value.isEmpty() || !allowed.add(value)) continue;
             settingsButton(form, value).setOnClickListener(view -> input.setText(value));
         }
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String value = input.getText().toString().trim();
+            if (NVIDIA_UPDATE_COMMAND.equals(value)) {
+                findLatestNvidia(dialog, input, id, name, canInstallNvidia);
+                return;
+            }
             if (!allowed.contains(value)) {
                 input.setError("Выберите команду, разрешённую на этом риге.");
                 return;
@@ -1248,7 +1279,7 @@ public class MainActivity extends Activity {
 
     private void showMaintenance(String id, String name, boolean online, boolean supported,
                                  boolean sshServiceSupported, String agentDigest, boolean agentUpdateSupported,
-                                 boolean runfileSupported) {
+                                 boolean runfileSupported, boolean runfileAutoChecksum) {
         if (busy || disk == null) return;
         String key = "maintenance-" + id;
         String last = preferences.getString(key, "");
@@ -1278,7 +1309,10 @@ public class MainActivity extends Activity {
         }
         if (runfileSupported) {
             Button driver = settingsButton(form, "Установить NVIDIA по ссылке");
-            driver.setEnabled(online);
+            driver.setEnabled(online && runfileAutoChecksum);
+            if (!runfileAutoChecksum) {
+                form.addView(label("Обновите агент для установки NVIDIA по ссылке.", 14));
+            }
             driver.setOnClickListener(view -> {
                 dialog.dismiss();
                 showNvidiaInstaller(id, name);
@@ -1317,33 +1351,109 @@ public class MainActivity extends Activity {
 
     private void showNvidiaInstaller(String id, String name) {
         LinearLayout form = editorForm();
-        form.addView(label("Официальный NVIDIA .run для Linux x86-64", 14));
+        form.addView(label("Введите nvidia-driver-update для поиска свежего драйвера или вставьте официальный HTTPS-адрес .run для Linux x86-64.", 14));
         EditText url = editorField(form, "HTTPS-ссылка на установщик", 512);
         url.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        EditText sha = editorField(form, "SHA-256 установщика", 64);
-        sha.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         form.addView(label("Перед запуском остановите майнер. После установки перезагрузите риг вручную.", 14));
         AlertDialog dialog = editor("Установить NVIDIA · " + name, form, "Отправить задание");
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            String link = url.getText().toString().trim();
-            String checksum = sha.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
+            String value = url.getText().toString().trim();
+            if (NVIDIA_UPDATE_COMMAND.equals(value)) {
+                findLatestNvidia(dialog, url, id, name, true);
+                return;
+            }
+            String link = value.replaceFirst("^nvidia-driver-update\\s+", "").trim();
             if (!link.matches("https://(?:download|[a-z]{2}\\.download)\\.nvidia\\.com/"
-                    + "XFree86/Linux-x86_64/[0-9.]+/NVIDIA-Linux-x86_64-[0-9.]+\\.run")) {
-                url.setError("Укажите официальную ссылку NVIDIA.");
+                    + "XFree86/Linux-x86_64/([0-9]{3}\\.[0-9]{2}\\.[0-9]{2})/"
+                    + "NVIDIA-Linux-x86_64-\\1\\.run")) {
+                url.setError("Вставьте полный HTTPS-адрес .run с сайта NVIDIA. Версия в пути и имени файла должна совпадать.");
                 return;
             }
-            if (!checksum.matches("[0-9a-f]{64}")) {
-                sha.setError("Нужно 64 шестнадцатеричных символа.");
-                return;
-            }
-            try {
-                JSONObject payload = new JSONObject().put("url", link).put("sha256", checksum);
-                dialog.dismiss();
-                sendMaintenance(id, name, "nvidia-runfile", payload);
-            } catch (JSONException error) {
-                showError(error);
-            }
+            dialog.dismiss();
+            sendNvidiaInstaller(id, name, link);
         });
+    }
+
+    private void findLatestNvidia(AlertDialog editor, EditText input, String id, String name,
+                                  boolean canInstall) {
+        Button search = editor.getButton(AlertDialog.BUTTON_POSITIVE);
+        CharSequence action = search.getText();
+        search.setEnabled(false);
+        search.setText("Поиск драйвера…");
+        network.execute(() -> {
+            String installer;
+            try {
+                installer = latestNvidiaInstaller();
+            } catch (IOException error) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || !editor.isShowing()) return;
+                    search.setText(action);
+                    search.setEnabled(true);
+                    input.setError("Не удалось найти версию драйвера на сайте NVIDIA. Попробуйте ещё раз.");
+                });
+                return;
+            }
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || !editor.isShowing()) return;
+                editor.dismiss();
+                String version = installer.substring(NVIDIA_LINUX_DOWNLOADS.length(), installer.lastIndexOf('/'));
+                String details = name + "\nNVIDIA " + version + " · Linux x86-64"
+                        + "\n\nПроверьте совместимость с видеокартами рига и остановите майнер перед установкой.";
+                if (!canInstall) {
+                    details += "\n\nДля установки нужен риг на связи с обновлённым агентом.";
+                }
+                AlertDialog confirmation = new AlertDialog.Builder(this).setTitle("Найден драйвер NVIDIA")
+                        .setView(selectableMessage(details))
+                        .setNegativeButton("Отмена", null)
+                        .setPositiveButton("Установить", (dialog, which) -> sendNvidiaInstaller(id, name, installer))
+                        .show();
+                confirmation.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(canInstall);
+            });
+        });
+    }
+
+    private static String latestNvidiaInstaller() throws IOException {
+        HttpsURLConnection connection = (HttpsURLConnection) URI.create(NVIDIA_LINUX_DOWNLOADS + "latest.txt")
+                .toURL().openConnection();
+        byte[] body;
+        try {
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(10000);
+            connection.setReadTimeout(10000);
+            if (connection.getResponseCode() != 200) {
+                throw new IOException();
+            }
+            try (var input = connection.getInputStream()) {
+                ByteArrayOutputStream output = new ByteArrayOutputStream();
+                byte[] buffer = new byte[256];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    if (output.size() + count > 512) throw new IOException();
+                    output.write(buffer, 0, count);
+                }
+                body = output.toByteArray();
+            }
+        } catch (IOException error) {
+            throw new IOException("Не удалось получить последнюю версию с сайта NVIDIA.", error);
+        } finally {
+            connection.disconnect();
+        }
+        var release = java.util.regex.Pattern.compile(
+                "([0-9]{3}\\.[0-9]{2}\\.[0-9]{2})\\s+\\1/NVIDIA-Linux-x86_64-\\1\\.run")
+                .matcher(new String(body, StandardCharsets.US_ASCII).trim());
+        if (!release.matches()) {
+            throw new IOException("Не удалось прочитать версию драйвера в ответе NVIDIA.");
+        }
+        String version = release.group(1);
+        return NVIDIA_LINUX_DOWNLOADS + version + "/NVIDIA-Linux-x86_64-" + version + ".run";
+    }
+
+    private void sendNvidiaInstaller(String id, String name, String link) {
+        try {
+            sendMaintenance(id, name, "nvidia-runfile", new JSONObject().put("url", link));
+        } catch (JSONException error) {
+            showError(error);
+        }
     }
 
     private void sendMaintenance(String id, String name, String profile) {

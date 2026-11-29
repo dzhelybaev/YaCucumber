@@ -26,6 +26,40 @@ class Disk:
         self.deleted.append(path)
 
 
+class SystemInventoryTest(unittest.TestCase):
+    def test_publishes_once_per_boot_and_reuses_snapshot_after_agent_restart(self):
+        disk = Disk(None)
+        path = "rig/system.json"
+        with patch.object(disk, "read", side_effect=lambda name: disk.written.get(name)):
+            with patch.object(rigdisk, "system_inventory", return_value={"cpu": "Test"}) as collect:
+                rigdisk.publish_system_inventory(disk, "rig", "boot-a")
+                rigdisk.publish_system_inventory(disk, "rig", "boot-a")
+                self.assertEqual(disk.written[path], {"boot_id": "boot-a", "inventory": {"cpu": "Test"}})
+                collect.assert_called_once()
+                rigdisk.publish_system_inventory(disk, "rig", "boot-b")
+                self.assertEqual(disk.written[path]["boot_id"], "boot-b")
+                self.assertEqual(collect.call_count, 2)
+
+
+class PublicIpTest(unittest.TestCase):
+    def test_accepts_only_public_unicast_ipv4(self):
+        for body, expected in (
+            (b"8.8.4.4\n", "8.8.4.4"),
+            (b"192.168.1.10", None),
+            (b"100.64.0.1", None),
+            (b"239.1.2.3", None),
+            (b"2001:4860::1", None),
+            (b"invalid response", None),
+        ):
+            with self.subTest(body=body):
+                with patch.object(rigdisk.urllib.request, "urlopen", return_value=io.BytesIO(body)):
+                    self.assertEqual(rigdisk.public_ipv4(), expected)
+
+    def test_lookup_failure_returns_no_address(self):
+        with patch.object(rigdisk.urllib.request, "urlopen", side_effect=TimeoutError):
+            self.assertIsNone(rigdisk.public_ipv4())
+
+
 class CommandTest(unittest.TestCase):
     name = "a" * 32 + ".json"
 
@@ -285,7 +319,7 @@ class NvidiaRunfileTest(unittest.TestCase):
 
     def test_restricts_source_and_requires_matching_version(self):
         def request(url):
-            return rigdisk.nvidia_runfile_request({"url": url, "sha256": "1" * 64})
+            return rigdisk.nvidia_runfile_request({"url": url})
 
         self.assertEqual(request(self.url)["version"], "615.78.08")
         self.assertIsNone(request(self.url.replace("nvidia.com", "nvidia.com.example.org")))
@@ -295,17 +329,38 @@ class NvidiaRunfileTest(unittest.TestCase):
     def test_mismatched_digest_never_runs_installer(self):
         with tempfile.TemporaryDirectory() as directory:
             state = pathlib.Path(directory)
-            job = {"driver": {"url": self.url, "sha256": "1" * 64}, "status": "running"}
+            job = {"driver": {"url": self.url}, "status": "running"}
             receipt = state / "receipt.json"
             receipt.write_text(json.dumps(job))
             with (patch.object(rigdisk, "STATE", state),
                   patch.object(rigdisk, "nvidia_install_preflight"),
                   patch.object(rigdisk.urllib.request, "build_opener") as opener,
                   patch.object(rigdisk.subprocess, "run") as run):
-                opener.return_value.open.return_value = io.BytesIO(b"unverified")
+                filename = self.url.rsplit("/", 1)[-1]
+                checksum = ("1" * 64 + "  " + filename + "\n").encode()
+                opener.return_value.open.side_effect = [io.BytesIO(checksum), io.BytesIO(b"unverified")]
                 with self.assertRaisesRegex(ValueError, "SHA-256"):
                     rigdisk.run_nvidia_install(receipt, job)
                 run.assert_not_called()
+
+    def test_fetches_official_checksum_for_exact_filename(self):
+        filename = self.url.rsplit("/", 1)[-1]
+        canonical = self.url.replace("ru.download", "download") + ".sha256sum"
+        for body, result in (
+            ("A" * 64 + "  " + filename, "a" * 64),
+            ("a" * 64 + "  other.run", None),
+            ("<html>Not found</html>", None),
+        ):
+            with self.subTest(body=body):
+                with patch.object(rigdisk.urllib.request, "build_opener") as build:
+                    opener = build.return_value
+                    opener.open.return_value = io.BytesIO(body.encode())
+                    if result is None:
+                        with self.assertRaisesRegex(ValueError, "контрольную сумму"):
+                            rigdisk.nvidia_published_checksum(opener, self.url)
+                    else:
+                        self.assertEqual(rigdisk.nvidia_published_checksum(opener, self.url), result)
+                    opener.open.assert_called_once_with(canonical, timeout=25)
 
     def test_verifies_loaded_version_after_reboot(self):
         with tempfile.TemporaryDirectory() as directory:

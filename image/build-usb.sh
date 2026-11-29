@@ -11,9 +11,7 @@ if [[ $(uname -m) != x86_64 ]]; then
 fi
 profile=${NVIDIA_PROFILE:-open}
 case "$profile" in
-    open) nvidia=nvidia-open ;;
-    legacy) nvidia=cuda-drivers ;;
-    none) nvidia= ;;
+    open|legacy|none) ;;
     *) echo 'NVIDIA_PROFILE must be open, legacy or none.' >&2; exit 2 ;;
 esac
 
@@ -92,7 +90,32 @@ run apt-get install -y --no-install-recommends \
     firmware-libertas firmware-mediatek firmware-realtek firmware-zd1211 \
     libgl1-mesa-dri mesa-vulkan-drivers mesa-opencl-icd
 
-if [[ -n $nvidia ]]; then
+if [[ $profile == open ]]; then
+    version=595.91.07
+    installer=NVIDIA-Linux-x86_64-$version.run
+    checksum=ca23c88dd24b07a191644e1e11cfb7bcdd7537305749af40f980018b095e6313
+    run apt-get install -y --no-install-recommends linux-headers-amd64 gcc make binutils dkms libglvnd0
+    # The image has a fresh kernel. Build for that kernel without loading modules on the host.
+    kernels=("$root"/boot/vmlinuz-*)
+    [[ ${#kernels[@]} == 1 && -f ${kernels[0]} ]]
+    kernel=${kernels[0]##*/vmlinuz-}
+    curl --fail --silent --show-error --proto '=https' --location \
+        "https://download.nvidia.com/XFree86/Linux-x86_64/$version/$installer" \
+        -o "$root/tmp/$installer"
+    if ! printf '%s  %s\n' "$checksum" "$root/tmp/$installer" | sha256sum --check --status; then
+        echo "NVIDIA $version installer checksum mismatch." >&2
+        exit 1
+    fi
+    run setpriv --bounding-set=-sys_module /bin/sh "/tmp/$installer" --silent \
+        --kernel-name="$kernel" --kernel-module-type=open --dkms --skip-module-load \
+        --no-x-check --no-nouveau-check --no-install-compat32-libs
+    rm "$root/tmp/$installer"
+    mkdir -p "$root/etc/modprobe.d"
+    printf 'blacklist nouveau\noptions nouveau modeset=0\n' > "$root/etc/modprobe.d/yacucumber-nvidia.conf"
+    run depmod "$kernel"
+    [[ $(run modinfo -k "$kernel" -F version nvidia) == "$version" ]]
+    [[ -x $root/usr/bin/nvidia-smi ]]
+elif [[ $profile == legacy ]]; then
     curl --fail --silent --show-error --location \
         https://developer.download.nvidia.com/compute/cuda/repos/debian13/x86_64/cuda-keyring_1.1-1_all.deb \
         -o "$root/tmp/cuda-keyring.deb"
@@ -101,7 +124,7 @@ if [[ -n $nvidia ]]; then
     run apt-get update
     # Install the pin before asking APT to resolve the driver metapackage.
     run apt-get install -y --no-install-recommends nvidia-driver-pinning-580
-    run apt-get install -y --no-install-recommends linux-headers-amd64 "$nvidia"
+    run apt-get install -y --no-install-recommends linux-headers-amd64 cuda-drivers
     kernels=("$root"/lib/modules/*/modules.dep)
     for modules in "${kernels[@]}"; do
         kernel=$(basename -- "$(dirname -- "$modules")")

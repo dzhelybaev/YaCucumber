@@ -10,11 +10,14 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
 
 final class Disk {
     static final String RIGS = "app:/rigdisk-v1/rigs";
     private static final String API = "https://cloud-api.yandex.net/v1/disk/resources";
     private final String token;
+    private final Map<String, JSONObject> systemSnapshots = new HashMap<>();
 
     Disk(String token) {
         this.token = token;
@@ -123,6 +126,36 @@ final class Disk {
         request(uri, "PUT", false, command.toString().getBytes(StandardCharsets.UTF_8));
     }
 
+    private void mergeSystemInventory(String id, JSONObject status) throws org.json.JSONException {
+        String bootId = status.optString("system_boot_id");
+        JSONObject telemetry = status.optJSONObject("system");
+        if (bootId.isEmpty() || telemetry == null) return;
+        JSONObject snapshot = systemSnapshots.get(id);
+        if (snapshot == null || !bootId.equals(snapshot.optString("boot_id"))) {
+            try {
+                snapshot = read(RIGS + "/" + id + "/system.json");
+            } catch (Exception unavailable) {
+                return;
+            }
+            if (!bootId.equals(snapshot.optString("boot_id"))
+                    || snapshot.optJSONObject("inventory") == null) return;
+            systemSnapshots.put(id, snapshot);
+        }
+        JSONObject inventory = snapshot.getJSONObject("inventory");
+        JSONObject storage = telemetry.optJSONObject("storage");
+        JSONObject drive = inventory.optJSONObject("storage");
+        if (storage != null && drive != null) {
+            for (var fields = drive.keys(); fields.hasNext();) {
+                String field = fields.next();
+                storage.put(field, drive.get(field));
+            }
+        }
+        for (var fields = inventory.keys(); fields.hasNext();) {
+            String field = fields.next();
+            if (!telemetry.has(field)) telemetry.put(field, inventory.get(field));
+        }
+    }
+
     List<JSONObject> rigs() throws Exception {
         List<JSONObject> rigs = new ArrayList<>();
         int offset = 0;
@@ -144,6 +177,7 @@ final class Disk {
                     try {
                         JSONObject status = read(RIGS + "/" + id + "/status.json");
                         status.put("id", id);
+                        mergeSystemInventory(id, status);
                         try {
                             status.put("result", read(RIGS + "/" + id + "/result.json"));
                         } catch (HttpError error) {
