@@ -1,0 +1,21 @@
+<resources>
+    <color name="strict_surface_dark">#363636</color>
+    <style name="StrictThemeDark" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#7ECF7E</item>
+        <item name="android:windowBackground">#2C2C2C</item>
+        <item name="android:alertDialogTheme">@style/StrictDialogDark</item>
+    </style>
+    <style name="StrictThemeLight" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#4A8C58</item>
+        <item name="android:windowBackground">#EEF4ED</item>
+        <item name="android:alertDialogTheme">@style/StrictDialogLight</item>
+    </style>
+    <style name="StrictDialogDark" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#7ECF7E</item>
+        <item name="android:colorBackground">#363636</item>
+    </style>
+    <style name="StrictDialogLight" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#4A8C58</item>
+        <item name="android:colorBackground">#FFFFFF</item>
+    </style>
+</resources>

@@ -396,7 +396,7 @@ def redact_output(output, token):
     )
 
 
-def amd_gpu_status(pci=pathlib.Path("/sys/bus/pci/devices")):
+def amd_gpu_status(pci=pathlib.Path("/sys/bus/pci/devices"), ids=None):
     devices = []
     for device in sorted(pci.glob("*")):
         try:
@@ -436,6 +436,8 @@ def amd_gpu_status(pci=pathlib.Path("/sys/bus/pci/devices")):
                     temperature = temperature or value
                 else:
                     power = power or value
+        if ids is not None:
+            ids.append(device.name)
         rows.append(f"{model.replace(',', ' ')}, {temperature}, {power}")
     return rows
 
@@ -456,8 +458,8 @@ def gpu_status():
                     ids.append(uuid.strip())
     except (OSError, subprocess.TimeoutExpired):
         pass
-    amd = amd_gpu_status()[:64 - len(nvidia)]
-    return nvidia + amd, ids + [None] * len(amd)
+    amd = amd_gpu_status(ids=ids)[:64 - len(nvidia)]
+    return nvidia + amd, ids[:len(nvidia) + len(amd)]
 
 
 def gpu_power_limits():
@@ -621,6 +623,13 @@ def read_miner_stats(sheet, now):
                 value = data.get(key)
                 if type(value) is int and 0 <= value <= 2**53 - 1:
                     stats[key] = value
+            per_gpu = data.get("gpu_hashrate_hs")
+            if isinstance(per_gpu, dict):
+                stats["gpu_hashrate_hs"] = {
+                    key: value for key, value in list(per_gpu.items())[:64]
+                    if re.fullmatch(r"(?:GPU-[0-9a-fA-F-]{36}|[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7])", key)
+                    and type(value) in (int, float) and 0 <= value <= 1e24
+                }
             version = data.get("version")
             if isinstance(version, str) and re.fullmatch(r"[A-Za-z0-9_. +()-]{1,64}", version):
                 stats["version"] = version
@@ -1444,7 +1453,7 @@ def command(disk, rig_id, folder, name):
         profile = payload.get("profile") if isinstance(payload, dict) else None
         if MAINTENANCE_UNIT.is_file() and isinstance(profile, str):
             rig = f"{ROOT}/rigs/{rig_id}"
-            if profile.startswith("disk:") and disk_commands().get(profile[5:]) == POWEROFF:
+            if profile == "poweroff" or (profile.startswith("disk:") and disk_commands().get(profile[5:]) == POWEROFF):
                 publish_poweroff(disk, rig, name, expires)
                 disk.delete(path)
                 return
@@ -1560,6 +1569,7 @@ def main():
                 "system": system, "system_boot_id": boot_id,
                 "flight_sheet_supported": True, "flight_sheet": flight_sheet,
                 "maintenance_supported": MAINTENANCE_UNIT.is_file(),
+                "poweroff_supported": MAINTENANCE_UNIT.is_file(),
                 "extended_flight_sheet_supported": True,
                 "ssh_service_supported": MAINTENANCE_UNIT.is_file(),
                 "nvidia_runfile_supported": MAINTENANCE_UNIT.is_file(),

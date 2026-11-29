@@ -43,8 +43,8 @@ public final class SshActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         setTheme(getIntent().getBooleanExtra("dark", false)
-                ? android.R.style.Theme_Material_NoActionBar
-                : android.R.style.Theme_Material_Light_NoActionBar);
+                ? R.style.StrictThemeDark
+                : R.style.StrictThemeLight);
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
 
