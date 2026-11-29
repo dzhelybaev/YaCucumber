@@ -12,6 +12,7 @@ import re
 import socket
 import stat
 import subprocess
+import ctypes
 import sys
 import tempfile
 import time
@@ -539,6 +540,42 @@ CLOCK_OPTIONS = {
 }
 
 
+OFFSET_APIS = {
+    "core_offset": "GpcClk",
+    "memory_offset": "MemClk",
+}
+
+
+def gpu_clock_offset(uuid, kind, mhz=None):
+    """Return the live offset and an error message, if any."""
+    suffix = OFFSET_APIS[kind] + "VfOffset"
+    try:
+        nvml = ctypes.CDLL("libnvidia-ml.so.1")
+        read = getattr(nvml, "nvmlDeviceGet" + suffix)
+        write = getattr(nvml, "nvmlDeviceSet" + suffix)
+    except (OSError, AttributeError):
+        return None, "Драйвер NVIDIA не предоставляет API смещения."
+    status = nvml.nvmlInit_v2()
+    if status:
+        return None, f"Ошибка запуска NVML: {status}."
+    try:
+        device = ctypes.c_void_p()
+        status = nvml.nvmlDeviceGetHandleByUUID(uuid.encode("ascii"), ctypes.byref(device))
+        if not status and mhz is not None:
+            status = write(device, ctypes.c_int(mhz))
+        value = ctypes.c_int()
+        if not status:
+            status = read(device, ctypes.byref(value))
+        if status:
+            error_string = nvml.nvmlErrorString
+            error_string.restype = ctypes.c_char_p
+            message = error_string(status)
+            return None, message.decode(errors="replace") if message else f"Ошибка NVML: {status}."
+        return value.value, ""
+    finally:
+        nvml.nvmlShutdown()
+
+
 def gpu_clocks():
     try:
         result = subprocess.run(
@@ -560,30 +597,50 @@ def gpu_clocks():
         for key, value in zip(("core", "memory", "core_max", "memory_max"), values):
             if value.isascii() and value.isdecimal():
                 entry[key] = int(value)
+        for kind in OFFSET_APIS:
+            offset, _ = gpu_clock_offset(uuid, kind)
+            if offset is not None:
+                entry[kind] = offset
         clocks.append(entry)
     return clocks
 
 
-def set_gpu_clock(payload):
-    if not isinstance(payload, dict):
+def set_gpu_clock(payload, details=None):
+    def fail(message):
+        if details is not None:
+            details.append(message)
         return False
+
+    if not isinstance(payload, dict):
+        return fail("Некорректные параметры частоты.")
     uuid = payload.get("gpu")
     kind = payload.get("kind")
     mhz = payload.get("mhz")
-    if not isinstance(uuid, str) or not isinstance(kind, str) or kind not in CLOCK_OPTIONS:
-        return False
-    if type(mhz) is not int or mhz < 0:
-        return False
+    if not isinstance(uuid, str) or not isinstance(kind, str) or (kind not in CLOCK_OPTIONS and kind not in OFFSET_APIS):
+        return fail("Некорректные параметры частоты.")
+    if type(mhz) is not int or not -(2**31) <= mhz < 2**31:
+        return fail("Некорректное значение частоты.")
+    if kind in CLOCK_OPTIONS and mhz < 0:
+        return fail("Фиксированная частота не может быть отрицательной.")
     gpu = next((item for item in gpu_clocks() if item["id"] == uuid), None)
     if gpu is None:
-        return False
+        return fail("Видеокарта не найдена в отчёте NVIDIA.")
+    if kind in OFFSET_APIS:
+        if kind not in gpu:
+            return fail("Эта карта или драйвер не поддерживает чтение смещения.")
+        applied, error = gpu_clock_offset(uuid, kind, mhz)
+        if error:
+            return fail(error)
+        if applied != mhz:
+            return fail(f"Запрошено {mhz} МГц; драйвер сообщает {applied} МГц.")
+        return True
     lock, reset, column = CLOCK_OPTIONS[kind]
     command = ["nvidia-smi", "-i", uuid]
     if mhz == 0:
         command.append(reset)
     else:
         if mhz > gpu.get(kind + "_max", 0):
-            return False
+            return fail(f"Запрошено {mhz} МГц, максимум по данным драйвера: {gpu.get(kind + '_max', 0)} МГц.")
         result = subprocess.run(
             command + ["--query-supported-clocks=mem,gr", "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=5, check=False,
@@ -595,9 +652,12 @@ def set_gpu_clock(payload):
                 if len(fields) == 2 and fields[column].strip().isascii() and fields[column].strip().isdecimal():
                     supported.add(int(fields[column]))
         if supported and mhz not in supported:
-            return False
+            return fail(f"В списке поддерживаемых частот драйвера нет {mhz} МГц.")
         command.extend((lock, f"{mhz},{mhz}"))
-    return subprocess.run(command, capture_output=True, timeout=10, check=False).returncode == 0
+    result = subprocess.run(command, capture_output=True, text=True, timeout=10, check=False)
+    if result.returncode:
+        return fail((result.stderr or result.stdout or f"Код выхода nvidia-smi: {result.returncode}").strip()[:500])
+    return True
 
 
 def valid_flight_sheet(sheet):
@@ -1517,8 +1577,11 @@ def command(disk, rig_id, folder, name):
         disk.delete(path)
         return
     receipt = STATE / name
+    details = []
     if receipt.exists():
-        status = receipt.read_text()
+        status, _, detail = receipt.read_text().partition("\n")
+        if detail:
+            details.append(detail)
     else:
         atomic(receipt, "uncertain")
         try:
@@ -1541,15 +1604,17 @@ def command(disk, rig_id, folder, name):
             elif action == "watchdog-config":
                 status = "accepted" if save_watchdog(data.get("payload")) else "failed"
             elif action == "gpu-clock":
-                status = "accepted" if set_gpu_clock(data.get("payload")) else "failed"
+                status = "accepted" if set_gpu_clock(data.get("payload"), details) else "failed"
             else:
                 result = subprocess.run(ACTIONS[action], timeout=45, check=False)
                 status = "accepted" if result.returncode == 0 else "failed"
         except (OSError, subprocess.TimeoutExpired):
             status = "uncertain"
-        atomic(receipt, status)
-    disk.write(f"{ROOT}/rigs/{rig_id}/result.json",
-               {"id": name[:-5], "action": action, "status": status, "at": int(time.time())})
+        atomic(receipt, "\n".join([status, *details]))
+    result = {"id": name[:-5], "action": action, "status": status, "at": int(time.time())}
+    if details:
+        result["detail"] = details[0]
+    disk.write(f"{ROOT}/rigs/{rig_id}/result.json", result)
     disk.delete(path)
 
 

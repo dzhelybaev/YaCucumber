@@ -660,6 +660,8 @@ public class MainActivity extends Activity {
                 cards.addView(label("Риг подтвердил настройки watchdog.", 14));
             } else {
                 cards.addView(label(action + " · " + status, 14));
+                String detail = result.optString("detail");
+                if (!detail.isEmpty()) cards.addView(label(detail, 13));
             }
         }
         if (pending.containsKey(id)) cards.addView(label("Команда отправлена. Нажмите «Обновить» для проверки.", 14));
@@ -1553,16 +1555,45 @@ public class MainActivity extends Activity {
             edit.setOnClickListener(view -> editPowerLimit(id, limits));
         }
         if (clocks != null) {
-            form.addView(label("Ядро " + clocks.optString("core", "—") + " МГц · Память "
+            form.addView(label("Сейчас · ядро " + clocks.optString("core", "—") + " МГц · Память "
                     + clocks.optString("memory", "—") + " МГц", 14));
-            Button core = settingsButton(form, "Частота ядра");
-            Button memory = settingsButton(form, "Частота памяти");
+            addClockOffset(form, clocks, id, "core_offset", "Смещение частоты ядра", connected);
+            Button core = settingsButton(form, "Фиксированная частота ядра");
+            addClockOffset(form, clocks, id, "memory_offset", "Смещение частоты памяти", connected);
+            Button memory = settingsButton(form, "Lock Memory Clock");
             core.setEnabled(connected && clocks.optInt("core_max") > 0);
             memory.setEnabled(connected && clocks.optInt("memory_max") > 0);
             core.setOnClickListener(view -> editClock(id, clocks, "core", "Ядро"));
-            memory.setOnClickListener(view -> editClock(id, clocks, "memory", "Память"));
+            memory.setOnClickListener(view -> editClock(id, clocks, "memory", "Lock Memory Clock"));
         }
         new PanelDialog("Тюнинг видеокарты", form, null, null).show();
+    }
+
+    private void addClockOffset(LinearLayout form, JSONObject gpu, String id, String kind,
+                                String title, boolean connected) {
+        boolean supported = !gpu.isNull(kind);
+        Button button = settingsButton(form, title + (supported ? " · " + gpu.optInt(kind) + " МГц"
+                : " · недоступно"));
+        button.setEnabled(supported && connected);
+        button.setOnClickListener(view -> {
+            LinearLayout editor = editorForm();
+            EditText input = editorField(editor, "Смещение, МГц", 11);
+            input.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED);
+            input.setText(gpu.optString(kind));
+            PanelDialog dialog = editor(title, editor, "Применить");
+            dialog.primary.setOnClickListener(action -> {
+                int offset;
+                try {
+                    offset = Integer.parseInt(input.getText().toString().trim());
+                } catch (NumberFormatException error) {
+                    input.setError("Введите целое число со знаком. 0 сбрасывает смещение.");
+                    return;
+                }
+                if (busy) return;
+                dialog.dismiss();
+                sendClock(id, gpu, kind, offset);
+            });
+        });
     }
 
     private void editClock(String id, JSONObject gpu, String kind, String title) {
