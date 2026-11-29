@@ -78,7 +78,7 @@ public class MainActivity extends Activity {
         }
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setBackgroundColor(darkTheme ? 0xFF2C2C2C : 0xFFF1F6F0);
+        layout.setBackgroundColor(darkTheme ? 0xFF2C2C2C : 0xFFEEF4ED);
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setGravity(android.view.Gravity.CENTER_VERTICAL);
         toolbar.setPadding(dp(12), dp(8), dp(12), dp(8));
@@ -590,7 +590,7 @@ public class MainActivity extends Activity {
         var background = new android.graphics.drawable.GradientDrawable();
         background.setColor(color);
         background.setCornerRadius(dp(radius));
-        background.setStroke(dp(1), darkTheme ? 0xFF4A4A4A : 0xFFC6D8C9);
+        background.setStroke(dp(1), darkTheme ? 0xFF4A4A4A : 0xFFC6D6CA);
         return background;
     }
 
@@ -708,15 +708,17 @@ public class MainActivity extends Activity {
         android.widget.Switch control = new android.widget.Switch(this);
         control.setText(title);
         control.setChecked(checked);
-        control.setMinHeight(dp(44));
-        form.addView(control);
+        control.setTextSize(14);
+        control.setMinHeight(dp(48));
+        control.setPadding(0, dp(4), dp(4), dp(4));
+        form.addView(control, new LinearLayout.LayoutParams(-1, -2));
+        addDivider(form);
         return control;
     }
 
     private void protectionNumbers(LinearLayout form, JSONObject values, java.util.Map<String, EditText> fields,
                                    String[][] specs) {
         for (String[] spec : specs) {
-            form.addView(label(spec[1], 13));
             EditText field = editorField(form, spec[1], 32);
             field.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
             field.setText(values.optString(spec[0], spec[2]));
@@ -743,16 +745,29 @@ public class MainActivity extends Activity {
 
     private android.widget.Spinner protectionChoice(LinearLayout form, String labelText,
                                                       String[] labels, String[] keys, String selected) {
-        form.addView(label(labelText, 13));
+        TextView caption = label(labelText, 12);
+        caption.setTextColor(mutedColor());
+        form.addView(caption);
         android.widget.Spinner spinner = new android.widget.Spinner(this);
         var adapter = new android.widget.ArrayAdapter<>(this,
                 android.R.layout.simple_spinner_item, labels);
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         spinner.setAdapter(adapter);
-        spinner.setMinimumHeight(dp(44));
+        spinner.setId(View.generateViewId());
+        caption.setLabelFor(spinner.getId());
+        spinner.setMinimumHeight(dp(36));
         spinner.setSelection(Math.max(0, java.util.Arrays.asList(keys).indexOf(selected)));
-        form.addView(spinner);
+        var params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(4);
+        params.bottomMargin = dp(10);
+        form.addView(spinner, params);
         return spinner;
+    }
+
+    private LinearLayout protectionSection(LinearLayout form, String title) {
+        LinearLayout section = sectionCard(form, title);
+        section.setBackground(panelSurface(darkTheme ? 0xFF2C2C2C : 0xFFEEF4ED, 4));
+        return section;
     }
 
     private void showAutoFan(JSONObject rig, String id, String name) {
@@ -767,22 +782,30 @@ public class MainActivity extends Activity {
             if (actual.optInt("errors") > 0) form.addView(label("Ошибки управления: " + actual.optInt("errors"), 14));
         }
         var enabled = protectionSwitch(form, "Автофан", config.optBoolean("enabled"));
-        var smart = protectionSwitch(form, "Умный режим · плавное снижение оборотов", config.optBoolean("smart", true));
-        var reboot = protectionSwitch(form, "Перезагрузить риг при ошибке PWM", config.optBoolean("reboot_on_error"));
+        LinearLayout speeds = protectionSection(form, "Обороты");
         String[] modes = {"auto", "fixed"};
-        var mode = protectionChoice(form, "Режим", new String[]{"Автоматический", "Фиксированные обороты"},
+        var mode = protectionChoice(speeds, "Режим", new String[]{"Автоматический", "Фиксированная скорость"},
                 modes, config.optString("mode"));
+        var fields = new java.util.LinkedHashMap<String, EditText>();
+        protectionNumbers(speeds, config, fields, new String[][]{
+                {"fixed", "Фиксированная скорость, %", "45"},
+                {"minimum", "Минимальная скорость, %", "31"},
+                {"maximum", "Максимальная скорость, %", "95"}
+        });
+        var smart = protectionSwitch(speeds, "Умный режим", config.optBoolean("smart", true));
+        LinearLayout temperatures = protectionSection(form, "Температура");
+        protectionNumbers(temperatures, config, fields, new String[][]{
+                {"core", "Целевая температура ядра, °C", "60"},
+                {"memory", "Целевая температура памяти, °C", "70"},
+                {"critical", "Критическая температура, °C", "80"}
+        });
         String[] actions = {"stop", "poweroff", "log"};
-        var critical = protectionChoice(form, "Действие при перегреве",
+        var critical = protectionChoice(temperatures, "Действие при перегреве",
                 new String[]{"Остановить майнер", "Выключить риг", "Записать в журнал"},
                 actions, config.optString("critical_action"));
-        var fields = new java.util.LinkedHashMap<String, EditText>();
-        protectionNumbers(form, config, fields, new String[][]{
-                {"fixed", "Фиксированная скорость, %", "45"}, {"minimum", "Минимальная скорость, %", "31"},
-                {"maximum", "Максимальная скорость, %", "95"}, {"core", "Целевая температура ядра, °C", "60"},
-                {"memory", "Целевая температура памяти, °C", "70"}, {"critical", "Критическая температура, °C", "80"}
-        });
-        PanelDialog dialog = editor("Автофан · " + name, form, "Сохранить");
+        var reboot = protectionSwitch(form, "Перезагрузить риг при ошибке управления вентиляторами",
+                config.optBoolean("reboot_on_error"));
+        PanelDialog dialog = editor("Автофан", form, "Сохранить");
         dialog.primary.setOnClickListener(view -> {
             try {
                 JSONObject payload = protectionValues(fields);
@@ -805,23 +828,18 @@ public class MainActivity extends Activity {
 
     private void showWatchdog(String id, String name, JSONObject config, JSONObject rig) {
         LinearLayout form = editorForm();
-        android.widget.Switch master = new android.widget.Switch(this);
-        master.setText("Watchdog");
         boolean hasTemperature = !config.isNull("temperature_c");
         boolean hasRate = !config.isNull("hashrate_hs");
-        master.setChecked(config.optBoolean("enabled", hasTemperature || hasRate));
-        form.addView(master);
-        android.widget.Switch thermal = new android.widget.Switch(this);
-        thermal.setText("Защита по температуре");
-        thermal.setChecked(config.optBoolean("temperature_enabled", hasTemperature));
-        form.addView(thermal);
-        EditText temperature = editorField(form, "Остановка при температуре GPU, °C", 3);
+        var master = protectionSwitch(form, "Watchdog", config.optBoolean("enabled", hasTemperature || hasRate));
+        LinearLayout temperatureGroup = protectionSection(form, "Температура");
+        var thermal = protectionSwitch(temperatureGroup, "Остановить майнер при перегреве",
+                config.optBoolean("temperature_enabled", hasTemperature));
+        EditText temperature = editorField(temperatureGroup, "Порог любой карты, °C", 3);
         temperature.setInputType(InputType.TYPE_CLASS_NUMBER);
-        android.widget.Switch lowRate = new android.widget.Switch(this);
-        lowRate.setText("Защита по хешрейту");
-        lowRate.setChecked(config.optBoolean("hashrate_enabled", hasRate));
-        form.addView(lowRate);
-        EditText rate = editorField(form, "Перезапуск при хешрейте ниже, H/s", 32);
+        LinearLayout hashGroup = protectionSection(form, "Хешрейт");
+        var lowRate = protectionSwitch(hashGroup, "Проверять минимальный хешрейт",
+                config.optBoolean("hashrate_enabled", hasRate));
+        EditText rate = editorField(hashGroup, "Минимальный хешрейт, H/s", 32);
         rate.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         if (!config.isNull("temperature_c")) temperature.setText(config.optString("temperature_c"));
         if (!config.isNull("hashrate_hs")) rate.setText(java.math.BigDecimal.valueOf(config.optDouble("hashrate_hs", 0)).stripTrailingZeros().toPlainString());
@@ -835,26 +853,10 @@ public class MainActivity extends Activity {
         android.widget.Spinner scope = null, powerAction = null;
         EditText profileName = null, profileRate = null;
         if (supported) {
-            for (String[] item : new String[][]{
-                    {"reboot_on_low", "Перезагрузить риг, если хешрейт не восстановился"},
-                    {"gpu_error", "Перезагрузить риг при ошибке GPU"},
-                    {"skip_offline", "Пропустить перезагрузку без интернета"},
-                    {"load_on", "Контроль нагрузки"}, {"asr_on", "Контроль принятых шар"},
-                    {"shares_on", "Контроль времени без новых шар"}, {"power_on", "Контроль мощности GPU"}
-            }) flags.put(item[0], protectionSwitch(form, item[1], extra.optBoolean(item[0])));
-            protectionNumbers(form, extra, fields, new String[][]{
-                    {"restart_minutes", "Падение хешрейта до перезапуска, мин", "3"},
-                    {"reboot_minutes", "Ожидание после перезапуска, мин", "5"},
-                    {"load_max", "Максимальная нагрузка за минуту", "4"},
-                    {"asr_min", "Минимальная доля принятых шар, %", "95"},
-                    {"share_minutes", "Время без новых шар, мин", "10"},
-                    {"power_min", "Минимальная мощность GPU, Вт", "180"},
-                    {"power_max", "Максимальная мощность GPU, Вт", "450"}
-            });
-            scope = protectionChoice(form, "Пороги хешрейта",
+            scope = protectionChoice(hashGroup, "Пороги хешрейта",
                     new String[]{"Общий для рига", "По майнеру", "По алгоритму"}, scopes, extra.optString("scope"));
-            profileName = editorField(form, "Майнер или алгоритм", 100);
-            profileRate = editorField(form, "Порог профиля, H/s", 32);
+            profileName = editorField(hashGroup, "Майнер или алгоритм", 100);
+            profileRate = editorField(hashGroup, "Порог профиля, H/s", 32);
             profileRate.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
             JSONObject sheet = rig.optJSONObject("flight_sheet");
             JSONObject thresholds = extra.optJSONObject("thresholds");
@@ -863,7 +865,42 @@ public class MainActivity extends Activity {
                 profileName.setText(key);
                 if (thresholds != null) profileRate.setText(thresholds.optString(key));
             }
-            powerAction = protectionChoice(form, "Действие при выходе мощности за пределы",
+            protectionNumbers(hashGroup, extra, fields, new String[][]{
+                    {"restart_minutes", "Перезапустить майнер при падении дольше, мин", "3"}
+            });
+            flags.put("reboot_on_low", protectionSwitch(hashGroup, "Перезагрузить риг, если перезапуск не помог",
+                    extra.optBoolean("reboot_on_low")));
+            protectionNumbers(hashGroup, extra, fields, new String[][]{
+                    {"reboot_minutes", "Ждать восстановления после перезапуска, мин", "5"}
+            });
+            LinearLayout gpu = protectionSection(form, "GPU и сеть");
+            flags.put("gpu_error", protectionSwitch(gpu, "Перезагрузить риг при ошибке GPU",
+                    extra.optBoolean("gpu_error")));
+            flags.put("skip_offline", protectionSwitch(gpu, "Не перезагружать риг при потере интернета",
+                    extra.optBoolean("skip_offline")));
+            LinearLayout shares = protectionSection(form, "Шары и нагрузка");
+            flags.put("asr_on", protectionSwitch(shares, "Проверять долю принятых шар",
+                    extra.optBoolean("asr_on")));
+            protectionNumbers(shares, extra, fields, new String[][]{
+                    {"asr_min", "Минимальная доля принятых шар (ASR), %", "95"}
+            });
+            flags.put("shares_on", protectionSwitch(shares, "Следить за временем без новых шар",
+                    extra.optBoolean("shares_on")));
+            protectionNumbers(shares, extra, fields, new String[][]{
+                    {"share_minutes", "Перезапустить майнер после паузы, мин", "10"}
+            });
+            flags.put("load_on", protectionSwitch(shares, "Перезагрузить риг при высокой нагрузке",
+                    extra.optBoolean("load_on")));
+            protectionNumbers(shares, extra, fields, new String[][]{
+                    {"load_max", "Порог нагрузки за 1 мин (LA)", "4"}
+            });
+            LinearLayout power = protectionSection(form, "Потребление");
+            flags.put("power_on", protectionSwitch(power, "Контролировать суммарную мощность GPU",
+                    extra.optBoolean("power_on")));
+            protectionNumbers(power, extra, fields, new String[][]{
+                    {"power_min", "Минимум, Вт", "180"}, {"power_max", "Максимум, Вт", "450"}
+            });
+            powerAction = protectionChoice(power, "Действие при выходе мощности за пределы",
                     new String[]{"Перезагрузить риг", "Перезапустить майнер", "Остановить майнер", "Записать в журнал"},
                     powerActions, extra.optString("power_action"));
         }
@@ -871,7 +908,7 @@ public class MainActivity extends Activity {
         final var powerChoice = powerAction;
         final var profileField = profileName;
         final var profileThreshold = profileRate;
-        PanelDialog dialog = editor("Watchdog · " + name, form, "Сохранить");
+        PanelDialog dialog = editor("Watchdog", form, "Применить");
         dialog.primary.setOnClickListener(view -> {
             String tempText = temperature.getText().toString().trim();
             String rateText = rate.getText().toString().trim().replace(',', '.');
@@ -934,10 +971,7 @@ public class MainActivity extends Activity {
     private void showMinerStats(JSONObject rig) {
         JSONObject sheet = rig.optJSONObject("flight_sheet");
         boolean running = "active".equals(rig.optString("miner"));
-        LinearLayout summary = new LinearLayout(this);
-        summary.setOrientation(LinearLayout.VERTICAL);
-        summary.setPadding(dp(8), dp(6), dp(8), dp(6));
-        summary.setBackground(panelSurface(darkTheme ? 0xFF363636 : 0xFFEAF4E9, 8));
+        LinearLayout summary = sectionCard(cards, "Майнер");
         String name = sheet == null ? "Майнер" : sheet.optString("miner", "Майнер");
         String state = running ? "Служба запущена" : "Служба не запущена";
         summary.addView(label(name + (online(rig) ? " · " : " · Последний статус: ") + state, 14));
@@ -946,19 +980,20 @@ public class MainActivity extends Activity {
             String algorithm = sheet == null ? "" : sheet.optString("algorithm");
             String version = stats.optString("version", "");
             if (!version.isEmpty()) summary.addView(label("Версия майнера · " + version, 13));
-            summary.addView(label(algorithm + " · " + formatHashrate(stats.optDouble("hashrate_hs")), 20));
             long accepted = stats.optLong("accepted", -1);
             long rejected = stats.optLong("rejected", -1);
             long stale = stats.optLong("stale", -1);
-            java.util.ArrayList<String> shares = new java.util.ArrayList<>();
-            if (accepted >= 0) shares.add("Принято " + accepted);
-            if (rejected >= 0) shares.add("Отклонено " + rejected);
-            if (stale >= 0) shares.add("Просрочено " + stale);
+            LinearLayout metrics = new LinearLayout(this);
+            addMinerMetric(metrics, "Хешрейт", formatHashrate(stats.optDouble("hashrate_hs")));
+            addMinerMetric(metrics, "Принято", accepted < 0 ? "—" : Long.toString(accepted));
+            addMinerMetric(metrics, "Отклонено", rejected < 0 ? "—" : Long.toString(rejected));
+            summary.addView(metrics, new LinearLayout.LayoutParams(-1, -2));
+            if (!algorithm.isEmpty()) summary.addView(label(algorithm, 12));
+            if (stale >= 0) summary.addView(label("Просрочено " + stale, 12));
             if (accepted >= 0 && rejected >= 0 && accepted + rejected > 0) {
-                shares.add(String.format(java.util.Locale.getDefault(), "%.1f%% принято",
-                        100.0 * accepted / (accepted + rejected)));
+                summary.addView(label(String.format(java.util.Locale.getDefault(), "%.1f%% принято",
+                        100.0 * accepted / (accepted + rejected)), 12));
             }
-            if (!shares.isEmpty()) summary.addView(label(String.join(" · ", shares), 13));
             long uptime = stats.optLong("uptime_seconds", -1);
             if (uptime >= 0) summary.addView(label("Майнер работает · "
                     + uptime / 3600 + " ч " + (uptime / 60 % 60) + " мин", 13));
@@ -968,11 +1003,21 @@ public class MainActivity extends Activity {
         JSONArray history = rig.optJSONArray("hashrate_history");
         if (history != null && history.length() > 0) {
             summary.addView(label("История хешрейта", 13));
-            summary.addView(hashrateChart(history), new LinearLayout.LayoutParams(-1, dp(76)));
+            summary.addView(hashrateChart(history), new LinearLayout.LayoutParams(-1, dp(60)));
         }
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.topMargin = dp(8);
-        cards.addView(summary, params);
+    }
+
+    private void addMinerMetric(LinearLayout row, String title, String value) {
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setPadding(0, dp(8), dp(4), dp(8));
+        TextView caption = label(title.toUpperCase(java.util.Locale.getDefault()), 10);
+        caption.setTextColor(mutedColor());
+        column.addView(caption);
+        TextView number = label(value, 16);
+        number.setTypeface(null, android.graphics.Typeface.BOLD);
+        column.addView(number);
+        row.addView(column, new LinearLayout.LayoutParams(0, -2, 1));
     }
 
     private String formatHashrate(double rate) {
@@ -1005,22 +1050,21 @@ public class MainActivity extends Activity {
                     last = Math.max(last, point.optLong(0));
                 }
                 if (last == 0) return;
-                long range = Math.max(15, last - first);
-                paint.setStrokeWidth(dp(2));
-                paint.setColor(darkTheme ? 0xFF7ECF7E : 0xFF336F32);
-                long previous = 0;
-                float lastX = 0, lastY = 0;
+                long range = Math.max(15, last - first + 15);
+                float baseline = getHeight() - dp(1);
+                float width = Math.max(1, getWidth() * 15f / range - dp(2));
+                paint.setColor(darkTheme ? 0xFF4A4A4A : 0xFFC6D6CA);
+                canvas.drawRect(0, baseline, getWidth(), getHeight(), paint);
                 for (int i = 0; i < history.length(); i++) {
                     JSONArray point = history.optJSONArray(i);
                     if (point == null || !Double.isFinite(point.optDouble(1))) continue;
-                    long at = point.optLong(0);
-                    float x = dp(3) + (getWidth() - dp(6)) * (float) (at - first) / range;
-                    float y = dp(4) + (getHeight() - dp(8)) * (float) (1 - point.optDouble(1) / peak);
-                    if (previous > 0 && at - previous <= 60) canvas.drawLine(lastX, lastY, x, y, paint);
-                    else canvas.drawCircle(x, y, dp(2), paint);
-                    previous = at;
-                    lastX = x;
-                    lastY = y;
+                    float x = getWidth() * (float) (point.optLong(0) - first) / range;
+                    double fraction = Math.max(0, point.optDouble(1) / peak);
+                    float top = baseline - (baseline - dp(2)) * (float) fraction;
+                    paint.setColor(darkTheme ? 0xFF1A3A27 : 0xFFD1E8D5);
+                    canvas.drawRect(x, top, x + width, baseline, paint);
+                    paint.setColor(accentColor());
+                    canvas.drawRect(x, top, x + width, Math.min(baseline, top + dp(2)), paint);
                 }
             }
         };
@@ -2149,7 +2193,9 @@ public class MainActivity extends Activity {
         Button button = compactButton(title, "start".equals(action));
         if ("poweroff".equals(action)) button.setTextColor(darkTheme ? 0xFFFFB8A5 : 0xFF912D24);
         button.setEnabled(online);
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, dp(54), 1);
+        button.setMinimumHeight(dp(44));
+        button.setPadding(dp(10), dp(10), dp(10), dp(10));
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -1, 1);
         if (row.getChildCount() > 0) size.setMarginStart(dp(8));
         size.bottomMargin = dp(6);
         row.addView(button, size);

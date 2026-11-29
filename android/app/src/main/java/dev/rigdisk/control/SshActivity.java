@@ -39,12 +39,12 @@ public final class SshActivity extends Activity {
     private volatile boolean closed;
     private volatile OutputStream remote;
     private boolean secretInput;
+    private boolean darkTheme;
 
     @Override
     protected void onCreate(Bundle state) {
-        setTheme(getIntent().getBooleanExtra("dark", false)
-                ? R.style.StrictThemeDark
-                : R.style.StrictThemeLight);
+        darkTheme = getIntent().getBooleanExtra("dark", false);
+        setTheme(darkTheme ? R.style.StrictThemeDark : R.style.StrictThemeLight);
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
 
@@ -65,7 +65,8 @@ public final class SshActivity extends Activity {
 
         TextView title = new TextView(this);
         title.setText("SSH · " + getIntent().getStringExtra("name"));
-        title.setTextSize(22);
+        title.setTextSize(20);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
         title.setTextIsSelectable(true);
         content.addView(title);
         status = new TextView(this);
@@ -101,7 +102,9 @@ public final class SshActivity extends Activity {
         output.setTextIsSelectable(true);
         output.setFreezesText(false);
         output.setSaveEnabled(false);
-        transcript.addView(output);
+        output.setPadding(dp(10), dp(10), dp(10), dp(10));
+        output.setBackground(surface(darkTheme ? 0xFF222222 : 0xFFFFFFFF));
+        transcript.addView(output, new ScrollView.LayoutParams(-1, -2));
         command = input(terminal, "Команда или ответ", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         command.setImeOptions(EditorInfo.IME_ACTION_SEND);
         command.setOnEditorActionListener((view, action, event) -> {
@@ -133,22 +136,54 @@ public final class SshActivity extends Activity {
     }
 
     private EditText input(LinearLayout parent, String hint, int type) {
+        TextView caption = new TextView(this);
+        caption.setText(hint);
+        caption.setTextSize(12);
+        caption.setTextColor(darkTheme ? 0xFF9E9E9E : 0xFF486050);
+        parent.addView(caption);
         EditText field = new EditText(this);
+        field.setId(android.view.View.generateViewId());
+        caption.setLabelFor(field.getId());
+        field.setTextSize(14);
+        field.setMinHeight(dp(36));
+        field.setPadding(dp(10), dp(6), dp(10), dp(6));
+        field.setBackground(surface(darkTheme ? 0xFF363636 : 0xFFFFFFFF));
         field.setSingleLine();
         field.setInputType(type);
-        field.setHint(hint);
         field.setSaveEnabled(false);
         field.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
-        parent.addView(field, new LinearLayout.LayoutParams(-1, -2));
+        var params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(4);
+        params.bottomMargin = dp(10);
+        parent.addView(field, params);
         return field;
     }
 
     private Button button(LinearLayout parent, String title, Runnable action) {
         Button button = new Button(this);
         button.setText(title);
+        button.setAllCaps(false);
+        button.setTextSize(14);
+        button.setMinimumHeight(dp(44));
+        button.setPadding(dp(8), dp(6), dp(8), dp(6));
+        button.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x263F7050),
+                surface(darkTheme ? 0xFF404040 : 0xFFF0F5F0), null));
         button.setOnClickListener(view -> action.run());
         parent.addView(button);
         return button;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private android.graphics.drawable.GradientDrawable surface(int color) {
+        var background = new android.graphics.drawable.GradientDrawable();
+        background.setColor(color);
+        background.setCornerRadius(dp(4));
+        background.setStroke(dp(1), darkTheme ? 0xFF4A4A4A : 0xFFC6D6CA);
+        return background;
     }
 
     private void connect() {
