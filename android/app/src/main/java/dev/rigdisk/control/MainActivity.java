@@ -1647,7 +1647,7 @@ public class MainActivity extends Activity {
         private final Button secondary;
 
         PanelDialog(String title, View content, String action, String extraAction) {
-            super(MainActivity.this);
+            super(MainActivity.this, darkTheme ? R.style.PanelDialogDark : R.style.PanelDialogLight);
             requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
 
             int surface = darkTheme ? 0xFF363636 : 0xFFFFFFFF;
@@ -1723,7 +1723,6 @@ public class MainActivity extends Activity {
                     android.graphics.Color.TRANSPARENT));
             window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             window.setDimAmount(0.8f);
-            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
             window.setLayout(Math.min(dp(540), getResources().getDisplayMetrics().widthPixels - dp(24)), -2);
         }
     }

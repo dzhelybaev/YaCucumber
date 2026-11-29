@@ -18,4 +18,12 @@
         <item name="android:colorAccent">#4A8C58</item>
         <item name="android:colorBackground">#FFFFFF</item>
     </style>
+    <style name="PanelDialogDark" parent="android:style/Theme.Material.Dialog">
+        <item name="android:colorAccent">#7ECF7E</item>
+        <item name="android:windowSoftInputMode">adjustResize</item>
+    </style>
+    <style name="PanelDialogLight" parent="android:style/Theme.Material.Light.Dialog">
+        <item name="android:colorAccent">#4A8C58</item>
+        <item name="android:windowSoftInputMode">adjustResize</item>
+    </style>
 </resources>
