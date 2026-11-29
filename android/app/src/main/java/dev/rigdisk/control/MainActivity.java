@@ -1,7 +1,6 @@
 package dev.rigdisk.control;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
@@ -13,8 +12,6 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
 import android.widget.TextView;
 
 import org.json.JSONArray;
@@ -62,7 +59,7 @@ public class MainActivity extends Activity {
     private boolean busy;
     private SharedPreferences preferences;
     private TokenStore tokens;
-    private AlertDialog settingsDialog;
+    private ScrollView settingsPage;
     private Dialog loginDialog;
 
     @Override
@@ -88,6 +85,7 @@ public class MainActivity extends Activity {
         layout.addView(toolbar);
         backToRigs = compactButton("‹ Риги", false);
         backToRigs.setOnClickListener(view -> {
+            closeSettings();
             selectedRig = null;
             expandedSystemRig = null;
             renderRigs();
@@ -101,7 +99,7 @@ public class MainActivity extends Activity {
         Button settings = compactButton("⚙", false);
         settings.setContentDescription("Настройки");
         settings.setOnClickListener(view -> {
-            if (!busy) showSettings();
+            if (!busy && settingsPage == null) showSettings();
         });
         toolbar.addView(settings, new LinearLayout.LayoutParams(dp(44), dp(44)));
         refresh = compactButton("↻", false);
@@ -144,50 +142,69 @@ public class MainActivity extends Activity {
                 if (token != null) disk = new Disk(token);
                 setBusy(false);
                 if (unreadable) message.setText("Не удалось прочитать сохранённый токен. Войдите снова в настройках.");
-                if (state != null && state.getBoolean("settings-open")) showSettings();
+                if (state != null && state.getBoolean("settings-open") && settingsPage == null) showSettings();
                 if (disk != null) load();
             });
         });
     }
 
     private void showSettings() {
-        LinearLayout form = new LinearLayout(this);
-        form.setOrientation(LinearLayout.VERTICAL);
-        int padding = Math.round(20 * getResources().getDisplayMetrics().density);
-        form.setPadding(padding, padding, padding, padding);
-        EditText client = new EditText(this);
-        client.setHint("Client ID");
+        LinearLayout form = editorForm();
+        form.setPadding(dp(12), dp(8), dp(12), dp(16));
+        TextView heading = label("Настройки", 20);
+        heading.setTypeface(null, android.graphics.Typeface.BOLD);
+        form.addView(heading);
+        Button back = compactButton("Назад", false);
+        form.addView(back, new LinearLayout.LayoutParams(-2, dp(36)));
+        back.setOnClickListener(view -> closeSettings());
+
+        LinearLayout diskCard = sectionCard(form, "Яндекс Диск");
+        TextView status = label(disk == null ? "Не подключён" : "Подключён", 13);
+        status.setTextIsSelectable(false);
+        status.setTextColor(disk == null ? mutedColor() : accentColor());
+        status.setPadding(dp(8), dp(6), dp(8), dp(6));
+        var statusBorder = panelSurface(darkTheme ? 0xFF363636 : 0xFFFFFFFF, 4);
+        if (disk != null) statusBorder.setStroke(dp(1), accentColor());
+        status.setBackground(statusBorder);
+        var statusSize = new LinearLayout.LayoutParams(-2, -2);
+        statusSize.bottomMargin = dp(10);
+        diskCard.addView(status, statusSize);
+        EditText client = editorField(diskCard, "Client ID", 128);
         client.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        client.setSingleLine(true);
         client.setText(preferences.getString("client-id", ""));
-        form.addView(client);
-        TextView status = label(disk == null ? "Яндекс Диск не подключён." : "Токен сохранён на телефоне.", 15);
-        Button login = settingsButton(form, "Войти через Яндекс ID");
-        Button check = settingsButton(form, "Проверить доступ к Яндекс Диску");
-        Button disconnect = settingsButton(form, "Удалить токен с телефона");
-        Button manual = settingsButton(form, "Ввести токен вручную");
-        form.addView(status);
-        form.addView(label("Тема", 17));
-        RadioGroup themes = new RadioGroup(this);
-        form.addView(themes);
+        Button login = menuRow(diskCard, "Войти через Яндекс ID", true);
+        Button check = menuRow(diskCard, "Проверить доступ", true);
+        Button manual = menuRow(diskCard, "Ввести токен вручную", true);
+        Button disconnect = menuRow(diskCard, "Удалить токен с телефона", false);
+
+        LinearLayout appearance = sectionCard(form, "Оформление");
+        appearance.addView(label("Тема", 12));
+        android.widget.Spinner themes = new android.widget.Spinner(this);
+        themes.setMinimumHeight(dp(36));
+        appearance.addView(themes, new LinearLayout.LayoutParams(-1, -2));
         String[] values = {"system", "light", "dark"};
         String[] names = {"Как в системе", "Светлая", "Тёмная"};
-        int themeId = java.util.Arrays.asList(values).indexOf(preferences.getString("theme", "system")) + 1;
-        for (int index = 0; index < values.length; index++) {
-            RadioButton option = new RadioButton(this);
-            option.setId(index + 1);
-            option.setText(names[index]);
-            themes.addView(option);
-        }
-        themes.check(themeId);
-        themes.setOnCheckedChangeListener((group, checked) -> {
-            if (checked < 1 || checked > values.length || checked == themeId) return;
-            if (busy) {
-                group.check(themeId);
-                return;
+        var options = new android.widget.ArrayAdapter<>(this, android.R.layout.simple_spinner_item, names);
+        options.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        themes.setAdapter(options);
+        int themeIndex = Math.max(0, java.util.Arrays.asList(values)
+                .indexOf(preferences.getString("theme", "system")));
+        themes.setSelection(themeIndex);
+        themes.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
+                if (position == themeIndex) return;
+                if (busy) {
+                    themes.setSelection(themeIndex);
+                    return;
+                }
+                preferences.edit().putString("theme", values[position]).apply();
+                recreate();
             }
-            preferences.edit().putString("theme", values[checked - 1]).apply();
-            recreate();
+
+            @Override
+            public void onNothingSelected(android.widget.AdapterView<?> parent) {
+            }
         });
 
         login.setOnClickListener(view -> {
@@ -210,23 +227,22 @@ public class MainActivity extends Activity {
         });
         manual.setOnClickListener(view -> {
             if (busy) return;
-            EditText input = new EditText(this);
+            LinearLayout tokenForm = editorForm();
+            EditText input = editorField(tokenForm, "OAuth-токен", 4096);
             input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-            input.setSingleLine(true);
             input.setSaveEnabled(false);
-            AlertDialog tokenDialog = new AlertDialog.Builder(this).setTitle("Токен Яндекс Диска")
-                    .setView(input)
-                    .setNegativeButton("Отмена", null)
-                    .setPositiveButton("Сохранить", (dialog, which) -> {
-                        String token = input.getText().toString().trim();
-                        input.setText("");
-                        if (!token.matches("[A-Za-z0-9._~-]{1,4096}")) {
-                            status.setText("Введите действительный OAuth-токен.");
-                            return;
-                        }
-                        connect(status, () -> token);
-                    }).create();
+            PanelDialog tokenDialog = new PanelDialog("Токен Яндекс Диска", tokenForm, "Сохранить", null);
             tokenDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            tokenDialog.primary.setOnClickListener(button -> {
+                String token = input.getText().toString().trim();
+                if (!token.matches("[A-Za-z0-9._~-]{1,4096}")) {
+                    input.setError("Введите действительный OAuth-токен.");
+                    return;
+                }
+                input.setText("");
+                tokenDialog.dismiss();
+                connect(status, () -> token);
+            });
             tokenDialog.show();
         });
         check.setOnClickListener(view -> {
@@ -267,16 +283,28 @@ public class MainActivity extends Activity {
         version.setTextColor(darkTheme ? 0xFFB0B0B0 : 0xFF486050);
         version.setPadding(0, dp(18), 0, dp(8));
         form.addView(version, new LinearLayout.LayoutParams(-1, -2));
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(form);
-        settingsDialog = new AlertDialog.Builder(this).setTitle("Настройки").setView(scroll)
-                .setPositiveButton("Закрыть", null).create();
-        settingsDialog.show();
-        if (settingsDialog.getWindow() != null) {
-            settingsDialog.getWindow().setLayout(-1, -1);
-            settingsDialog.getWindow().setBackgroundDrawableResource(darkTheme
-                    ? R.color.strict_surface_dark : android.R.color.white);
-        }
+        settingsPage = new ScrollView(this);
+        settingsPage.addView(form);
+        rigScroll.setVisibility(View.GONE);
+        rigTabs.setVisibility(View.GONE);
+        message.setVisibility(View.GONE);
+        rigPanel.addView(settingsPage, new LinearLayout.LayoutParams(-1, 0, 1));
+    }
+
+    private void closeSettings() {
+        if (settingsPage == null) return;
+        rigPanel.removeView(settingsPage);
+        settingsPage = null;
+        rigScroll.setVisibility(View.VISIBLE);
+        message.setVisibility(rigs.isEmpty() && message.length() > 0 ? View.VISIBLE : View.GONE);
+        renderRigs();
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (settingsPage != null) closeSettings();
+        else super.onBackPressed();
     }
 
     private Button settingsButton(LinearLayout form, String title) {
@@ -335,7 +363,7 @@ public class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle state) {
         state.putString("selected-rig", selectedRig);
         state.putInt("rig-section", section);
-        state.putBoolean("settings-open", settingsDialog != null && settingsDialog.isShowing());
+        state.putBoolean("settings-open", settingsPage != null);
         super.onSaveInstanceState(state);
     }
 
@@ -347,12 +375,20 @@ public class MainActivity extends Activity {
         return view;
     }
 
-    private android.view.View selectableMessage(String text) {
-        ScrollView scroll = new ScrollView(this);
-        TextView content = label(text, 15);
-        content.setPadding(dp(24), dp(12), dp(24), dp(8));
-        scroll.addView(content);
-        return scroll;
+    private TextView selectableMessage(String text) {
+        TextView content = label(text, 14);
+        content.setPadding(dp(16), dp(16), dp(16), dp(16));
+        return content;
+    }
+
+    private PanelDialog confirmation(String title, String text, String action, Runnable run) {
+        PanelDialog dialog = new PanelDialog(title, selectableMessage(text), action, null);
+        dialog.primary.setOnClickListener(view -> {
+            dialog.dismiss();
+            run.run();
+        });
+        dialog.show();
+        return dialog;
     }
 
     private void copyText(String title, CharSequence value) {
@@ -389,6 +425,10 @@ public class MainActivity extends Activity {
     }
 
     private void renderRigs() {
+        if (settingsPage != null) {
+            message.setVisibility(View.GONE);
+            return;
+        }
         cards.removeAllViews();
         rigTabs.removeAllViews();
         rigScroll.scrollTo(0, 0);
@@ -617,39 +657,51 @@ public class MainActivity extends Activity {
                 online(rig) && rig.optBoolean("poweroff_supported"));
         power.addView(powerRow);
         JSONObject watchdog = rig.optJSONObject("watchdog");
+        boolean fanSupported = rig.optJSONObject("autofan") != null;
+        boolean logsSupported = rig.optBoolean("miner_log_supported");
+        if (online(rig) && (watchdog == null || !fanSupported || !logsSupported)) {
+            TextView help = label("Обновите агент рига до v0.6, затем обновите статус рига.", 13);
+            help.setTextColor(mutedColor());
+            cards.addView(help);
+        }
         if (watchdog != null) {
-            boolean temperatureOn = watchdog.optBoolean("temperature_enabled", !watchdog.isNull("temperature_c"));
-            boolean hashrateOn = watchdog.optBoolean("hashrate_enabled", !watchdog.isNull("hashrate_hs"));
-            boolean active = watchdog.optBoolean("enabled", temperatureOn || hashrateOn)
-                    && (temperatureOn || hashrateOn);
+            LinearLayout protection = sectionCard(cards, "Watchdog");
+            boolean thermal = watchdog.optBoolean("temperature_enabled", !watchdog.isNull("temperature_c"));
+            boolean hashrate = watchdog.optBoolean("hashrate_enabled", !watchdog.isNull("hashrate_hs"));
+            JSONObject extended = watchdog.optJSONObject("extended");
+            boolean extraRules = extended != null && (extended.optBoolean("gpu_error")
+                    || extended.optBoolean("load_on") || extended.optBoolean("asr_on")
+                    || extended.optBoolean("shares_on") || extended.optBoolean("power_on"));
+            boolean active = watchdog.optBoolean("enabled", thermal || hashrate)
+                    && (thermal || hashrate || extraRules);
             String state = active ? "Включён" : "Выключен";
-            String heading = pending.containsKey(id) ? "Watchdog" : "Watchdog · " + state;
-            Button settings = settingsButton(sectionCard(cards, "Watchdog"), heading);
+            String caption = online(rig) ? state : state + " · риг не на связи";
+            protection.addView(label(caption, 13));
+            Button settings = settingsButton(protection, "Настроить пороги");
             settings.setEnabled(online(rig));
             settings.setOnClickListener(view -> showWatchdog(id, name, watchdog, rig));
         }
         LinearLayout controls = sectionCard(cards, "Управление ригом");
-        if (rig.optJSONObject("autofan") != null) {
-            Button fan = settingsButton(controls, "Автофан");
+        if (fanSupported) {
+            Button fan = menuRow(controls, "Автофан", true);
             fan.setEnabled(online(rig));
             fan.setOnClickListener(view -> showAutoFan(rig, id, name));
         }
-        settingsButton(controls, "Обслуживание").setOnClickListener(view ->
+        menuRow(controls, "Обслуживание", true).setOnClickListener(view ->
                 showMaintenance(id, name, online(rig), rig.optBoolean("maintenance_supported"),
-                        rig.optBoolean("ssh_service_supported"), rig.optString("agent_digest"),
-                        rig.optBoolean("agent_github_update_supported"), rig.optBoolean("nvidia_runfile_supported"),
+                        rig.optBoolean("ssh_service_supported"), rig.optBoolean("agent_github_update_supported"),
                         rig.optBoolean("nvidia_runfile_auto_checksum"), rig.optBoolean("amd_driver_check_supported")));
-        settingsButton(controls, "Команда через Яндекс Диск").setOnClickListener(view ->
+        menuRow(controls, "Команда через Яндекс Диск", true).setOnClickListener(view ->
                 showDiskCommand(id, name, rig.optJSONArray("disk_commands"),
                         rig.optJSONArray("disk_command_targets")));
-        settingsButton(controls, "SSH · Выполнить команду").setOnClickListener(view ->
+        menuRow(controls, "SSH · Выполнить команду", false).setOnClickListener(view ->
                 startActivity(new android.content.Intent(this, SshActivity.class)
                         .putExtra("rig", id).putExtra("name", name).putExtra("dark", darkTheme)));
         LinearLayout logs = sectionCard(cards, "Журналы");
-        if (rig.optBoolean("miner_log_supported")) {
-            settingsButton(logs, "Логи майнера").setOnClickListener(view -> showMinerLog(rig, id, name));
+        if (logsSupported) {
+            menuRow(logs, "Логи майнера", true).setOnClickListener(view -> showMinerLog(rig, id, name));
         }
-        settingsButton(logs, "Журнал агента").setOnClickListener(view -> showJournal(id, name));
+        menuRow(logs, "Журнал агента", false).setOnClickListener(view -> showJournal(id, name));
     }
 
     private android.widget.Switch protectionSwitch(LinearLayout form, String title, boolean checked) {
@@ -730,8 +782,8 @@ public class MainActivity extends Activity {
                 {"maximum", "Максимальная скорость, %", "95"}, {"core", "Целевая температура ядра, °C", "60"},
                 {"memory", "Целевая температура памяти, °C", "70"}, {"critical", "Критическая температура, °C", "80"}
         });
-        AlertDialog dialog = editor("Автофан · " + name, form, "Сохранить");
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        PanelDialog dialog = editor("Автофан · " + name, form, "Сохранить");
+        dialog.primary.setOnClickListener(view -> {
             try {
                 JSONObject payload = protectionValues(fields);
                 if (payload == null) return;
@@ -819,8 +871,8 @@ public class MainActivity extends Activity {
         final var powerChoice = powerAction;
         final var profileField = profileName;
         final var profileThreshold = profileRate;
-        AlertDialog dialog = editor("Watchdog · " + name, form, "Сохранить");
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        PanelDialog dialog = editor("Watchdog · " + name, form, "Сохранить");
+        dialog.primary.setOnClickListener(view -> {
             String tempText = temperature.getText().toString().trim();
             String rateText = rate.getText().toString().trim().replace(',', '.');
             int degrees = tempText.matches("[0-9]{1,3}") ? Integer.parseInt(tempText) : 0;
@@ -1198,14 +1250,14 @@ public class MainActivity extends Activity {
         LinearLayout actions = sectionCard(cards, "Управление");
         boolean hasDraft = preferences.contains("sheet-" + id);
         if (hasDraft) actions.addView(label("Черновик сохранён на телефоне.", 13));
-        Button create = settingsButton(actions, hasDraft ? "Открыть черновик" : "Создать полётный лист");
+        Button create = menuRow(actions, hasDraft ? "Открыть черновик" : "Создать полётный лист", true);
         create.setOnClickListener(view -> editFlightSheet(rig, id));
         if (!online(rig)) {
             actions.addView(label("Когда риг выйдет на связь, обновите статус и отправьте черновик.", 13));
         } else if (!rig.optBoolean("flight_sheet_supported")) {
             actions.addView(label("Для отправки полётного листа обновите агент рига.", 13));
         }
-        settingsButton(actions, "Кошельки").setOnClickListener(view -> editWallet(id, null));
+        menuRow(actions, "Кошельки", false).setOnClickListener(view -> editWallet(id, null));
     }
 
     private String walletKey(String id) {
@@ -1229,19 +1281,24 @@ public class MainActivity extends Activity {
             names[i] = wallet.optString("name") + " · " + wallet.optString("coin");
         }
         names[names.length - 1] = "+ Новый кошелёк";
-        new AlertDialog.Builder(this).setTitle("Кошельки")
-                .setItems(names, (dialog, index) -> {
-                    if (index == names.length - 1) {
-                        createWallet(id, target);
-                        return;
-                    }
-                    JSONObject wallet = index < saved.length() ? saved.optJSONObject(index)
-                            : common.optJSONObject(index - saved.length());
-                    if (target != null) target.setText(wallet.optString("address"));
-                    else new AlertDialog.Builder(this).setTitle(names[index])
-                            .setView(selectableMessage(wallet.optString("address") + "\n" + wallet.optString("source")))
-                            .setPositiveButton("Закрыть", null).show();
-                }).setNegativeButton("Закрыть", null).show();
+        LinearLayout form = editorForm();
+        PanelDialog dialog = new PanelDialog("Кошельки", form, null, null);
+        for (int i = 0; i < names.length; i++) {
+            int index = i;
+            menuRow(form, names[i], i < names.length - 1).setOnClickListener(view -> {
+                dialog.dismiss();
+                if (index == names.length - 1) {
+                    createWallet(id, target);
+                    return;
+                }
+                JSONObject wallet = index < saved.length() ? saved.optJSONObject(index)
+                        : common.optJSONObject(index - saved.length());
+                if (target != null) target.setText(wallet.optString("address"));
+                else new PanelDialog(names[index], selectableMessage(
+                        wallet.optString("address") + "\n" + wallet.optString("source")), null, null).show();
+            });
+        }
+        dialog.show();
     }
 
     private void createWallet(String id, EditText target) {
@@ -1253,8 +1310,8 @@ public class MainActivity extends Activity {
         android.widget.CheckBox global = new android.widget.CheckBox(this);
         global.setText("Для всех ригов");
         form.addView(global);
-        AlertDialog dialog = editor("Новый кошелёк", form, "Сохранить");
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        PanelDialog dialog = editor("Новый кошелёк", form, "Сохранить");
+        dialog.primary.setOnClickListener(view -> {
             for (EditText field : new EditText[]{coin, address, name}) {
                 if (field.getText().toString().trim().isEmpty()) {
                     field.setError("Заполните поле");
@@ -1315,15 +1372,12 @@ public class MainActivity extends Activity {
                     .setOnClickListener(view -> editWallet(id, fields[3]));
         }
         form.addView(label("Пароль пула вводится при отправке и не сохраняется в черновике.", 14));
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(form);
-        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("Полётный лист")
-                .setView(scroll).setNegativeButton("Отмена", null)
-                .setPositiveButton(canSend ? "Отправить на риг" : "Сохранить черновик", null);
-        if (canSend) builder.setNeutralButton("Сохранить черновик", null);
-        AlertDialog editorDialog = builder.show();
+        PanelDialog editorDialog = new PanelDialog("Полётный лист", form,
+                canSend ? "Отправить на риг" : "Сохранить черновик",
+                canSend ? "Сохранить черновик" : null);
+        editorDialog.show();
         android.view.View.OnClickListener save = view -> {
-            boolean sending = canSend && view == editorDialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            boolean sending = canSend && view == editorDialog.primary;
             if (sending && (busy || !online(rig))) {
                 fields[0].setError("Обновите статус рига перед отправкой.");
                 return;
@@ -1370,8 +1424,8 @@ public class MainActivity extends Activity {
                 showError(error);
             }
         };
-        editorDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(save);
-        if (canSend) editorDialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(save);
+        editorDialog.primary.setOnClickListener(save);
+        if (canSend) editorDialog.secondary.setOnClickListener(save);
     }
 
     private JSONObject tuningEntry(JSONObject rig, String field, String gpuId) {
@@ -1416,10 +1470,7 @@ public class MainActivity extends Activity {
             core.setOnClickListener(view -> editClock(id, clocks, "core", "Ядро"));
             memory.setOnClickListener(view -> editClock(id, clocks, "memory", "Память"));
         }
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(form);
-        new AlertDialog.Builder(this).setTitle("Тюнинг видеокарты").setView(scroll)
-                .setPositiveButton("Закрыть", null).show();
+        new PanelDialog("Тюнинг видеокарты", form, null, null).show();
     }
 
     private void editClock(String id, JSONObject gpu, String kind, String title) {
@@ -1428,14 +1479,14 @@ public class MainActivity extends Activity {
         field.setInputType(InputType.TYPE_CLASS_NUMBER);
         int maximum = gpu.optInt(kind + "_max");
         form.addView(label("Максимум по данным драйвера: " + maximum + " МГц.", 14));
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(form);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(gpu.optString("name") + " · " + title).setView(scroll)
-                .setNegativeButton("Отмена", null)
-                .setNeutralButton("Сбросить", (window, which) -> sendClock(id, gpu, kind, 0))
-                .setPositiveButton("Применить", null).show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        PanelDialog dialog = new PanelDialog(gpu.optString("name") + " · " + title,
+                form, "Применить", "Сбросить");
+        dialog.show();
+        dialog.secondary.setOnClickListener(view -> {
+            dialog.dismiss();
+            sendClock(id, gpu, kind, 0);
+        });
+        dialog.primary.setOnClickListener(view -> {
             if (busy) return;
             int mhz;
             try {
@@ -1470,8 +1521,8 @@ public class MainActivity extends Activity {
         int min = gpu.optInt("min");
         int max = gpu.optInt("max");
         form.addView(label("Допустимый диапазон " + min + "–" + max + " Вт", 14));
-        AlertDialog dialog = editor(gpu.optString("name"), form, "Применить");
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        PanelDialog dialog = editor(gpu.optString("name"), form, "Применить");
+        dialog.primary.setOnClickListener(view -> {
             if (busy) return;
             int value;
             try {
@@ -1498,27 +1549,120 @@ public class MainActivity extends Activity {
     private LinearLayout editorForm() {
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
-        int padding = Math.round(20 * getResources().getDisplayMetrics().density);
+        int padding = dp(16);
         form.setPadding(padding, padding, padding, padding);
         return form;
     }
 
-    private EditText editorField(LinearLayout form, String hint, int limit) {
+    private EditText editorField(LinearLayout form, String title, int limit) {
+        TextView caption = label(title, 12);
+        caption.setTextColor(mutedColor());
+        form.addView(caption);
         EditText input = new EditText(this);
+        input.setId(View.generateViewId());
+        caption.setLabelFor(input.getId());
         input.setSingleLine(true);
-        input.setHint(hint);
+        input.setTextSize(14);
+        input.setMinHeight(dp(36));
+        input.setPadding(dp(10), dp(6), dp(10), dp(6));
+        input.setBackground(panelSurface(darkTheme ? 0xFF2C2C2C : 0xFFEEF4ED, 4));
         input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(limit)});
-        form.addView(input);
+        var params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(4);
+        params.bottomMargin = dp(10);
+        form.addView(input, params);
         return input;
     }
 
-    private AlertDialog editor(String title, LinearLayout form, String action) {
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(form);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title).setView(scroll)
-                .setNegativeButton("Отмена", null).setPositiveButton(action, null).show();
-        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setAllCaps(false);
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setAllCaps(false);
+    private final class PanelDialog extends Dialog {
+        private final Button primary;
+        private final Button secondary;
+
+        PanelDialog(String title, View content, String action, String extraAction) {
+            super(MainActivity.this);
+            requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+
+            int surface = darkTheme ? 0xFF363636 : 0xFFFFFFFF;
+            int chrome = darkTheme ? 0xFF222222 : 0xFFE9F1E9;
+            LinearLayout panel = new LinearLayout(MainActivity.this) {
+                @Override
+                protected void onMeasure(int widthSpec, int heightSpec) {
+                    int maxHeight = Math.min(View.MeasureSpec.getSize(heightSpec),
+                            Math.round(getResources().getDisplayMetrics().heightPixels * 0.89f));
+                    super.onMeasure(widthSpec, View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST));
+                }
+            };
+            panel.setOrientation(LinearLayout.VERTICAL);
+            panel.setBackground(panelSurface(surface, 8));
+            panel.setClipToOutline(true);
+            panel.setPadding(dp(1), dp(1), dp(1), dp(1));
+
+            LinearLayout header = new LinearLayout(MainActivity.this);
+            header.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            header.setPadding(dp(16), dp(12), dp(16), dp(12));
+            header.setBackgroundColor(chrome);
+            TextView heading = label(title, 16);
+            heading.setTypeface(null, android.graphics.Typeface.BOLD);
+            if (android.os.Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
+            header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+            Button cross = compactButton("×", false);
+            cross.setContentDescription("Закрыть");
+            cross.setMinimumHeight(dp(36));
+            var crossParams = new LinearLayout.LayoutParams(dp(36), -2);
+            crossParams.setMarginStart(dp(8));
+            header.addView(cross, crossParams);
+            cross.setOnClickListener(view -> dismiss());
+            panel.addView(header, new LinearLayout.LayoutParams(-1, -2));
+            addDivider(panel);
+
+            ScrollView body = new ScrollView(MainActivity.this);
+            body.addView(content, new ScrollView.LayoutParams(-1, -2));
+            panel.addView(body, new LinearLayout.LayoutParams(-1, -2, 1));
+            addDivider(panel);
+
+            LinearLayout footer = new LinearLayout(MainActivity.this);
+            footer.setOrientation(LinearLayout.VERTICAL);
+            footer.setPadding(dp(16), dp(12), dp(16), dp(12));
+            footer.setBackgroundColor(chrome);
+            LinearLayout actions = new LinearLayout(MainActivity.this);
+            Button close = compactButton("Закрыть", false);
+            close.setMinimumHeight(dp(44));
+            close.setOnClickListener(view -> dismiss());
+            var closeParams = new LinearLayout.LayoutParams(0, -1, 1);
+            if (action != null) closeParams.setMarginEnd(dp(8));
+            actions.addView(close, closeParams);
+            primary = action == null ? null : compactButton(action, true);
+            if (primary != null) {
+                primary.setMinimumHeight(dp(44));
+                actions.addView(primary, new LinearLayout.LayoutParams(0, -1, 1));
+            } else {
+                actions.addView(new View(MainActivity.this), new LinearLayout.LayoutParams(0, 0, 1));
+            }
+            footer.addView(actions, new LinearLayout.LayoutParams(-1, -2));
+            secondary = extraAction == null ? null : compactButton(extraAction, false);
+            if (secondary != null) {
+                secondary.setMinimumHeight(dp(44));
+                var extraParams = new LinearLayout.LayoutParams(-1, -2);
+                extraParams.topMargin = dp(8);
+                footer.addView(secondary, extraParams);
+            }
+            panel.addView(footer, new LinearLayout.LayoutParams(-1, -2));
+
+            setTitle(title);
+            setContentView(panel);
+            var window = getWindow();
+            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(
+                    android.graphics.Color.TRANSPARENT));
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            window.setDimAmount(0.8f);
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            window.setLayout(Math.min(dp(540), getResources().getDisplayMetrics().widthPixels - dp(24)), -2);
+        }
+    }
+
+    private PanelDialog editor(String title, LinearLayout form, String action) {
+        PanelDialog dialog = new PanelDialog(title, form, action, null);
+        dialog.show();
         return dialog;
     }
 
@@ -1526,7 +1670,7 @@ public class MainActivity extends Activity {
         if (busy || disk == null) return;
         LinearLayout form = editorForm();
         String last = preferences.getString("disk-command-" + id, "");
-        AlertDialog dialog = editor("Команда через Диск · " + name, form, "Отправить");
+        PanelDialog dialog = editor("Команда через Диск · " + name, form, "Отправить");
         if (!last.isEmpty()) {
             settingsButton(form, "Проверить последний ответ").setOnClickListener(view -> {
                 dialog.dismiss();
@@ -1549,19 +1693,15 @@ public class MainActivity extends Activity {
             if (value.isEmpty() || !allowed.add(value)) continue;
             settingsButton(form, value).setOnClickListener(view -> input.setText(value));
         }
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        dialog.primary.setOnClickListener(view -> {
             String value = input.getText().toString().trim();
             if (!allowed.contains(value)) {
                 input.setError("Выберите команду, разрешённую на этом риге.");
                 return;
             }
             dialog.dismiss();
-            new AlertDialog.Builder(this).setTitle("Выполнить команду?")
-                    .setView(selectableMessage(name + "\n" + value))
-                    .setNegativeButton("Отмена", null)
-                    .setPositiveButton("Выполнить", (confirmation, which) ->
-                            sendMaintenance(id, name, "disk:" + value))
-                    .show();
+            confirmation("Выполнить команду?", name + "\n" + value, "Выполнить",
+                    () -> sendMaintenance(id, name, "disk:" + value));
         });
     }
 
@@ -1583,8 +1723,8 @@ public class MainActivity extends Activity {
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         actions.setAdapter(adapter);
         form.addView(actions);
-        AlertDialog dialog = editor("Добавить команду · " + name, form, "Добавить");
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        PanelDialog dialog = editor("Добавить команду · " + name, form, "Добавить");
+        dialog.primary.setOnClickListener(view -> {
             String label = title.getText().toString().trim();
             if (!label.matches("[\\p{L}\\p{N}_][\\p{L}\\p{N}_ ./=\\-]{0,119}")) {
                 title.setError("Введите название буквами и цифрами.");
@@ -1609,8 +1749,8 @@ public class MainActivity extends Activity {
         version.setText("v" + BuildConfig.VERSION_NAME);
         version.setSelectAllOnFocus(true);
         form.addView(label("Риг скачает агент из ветки выбранной версии на GitHub.", 14));
-        AlertDialog dialog = editor("Обновить агент · " + name, form, "Обновить");
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        PanelDialog dialog = editor("Обновить агент · " + name, form, "Обновить");
+        dialog.primary.setOnClickListener(view -> {
             String value = version.getText().toString().trim();
             if (!value.matches("v[0-9]{1,6}\\.[0-9]{1,6}")) {
                 version.setError("Введите версию в формате v0.6.");
@@ -1621,63 +1761,89 @@ public class MainActivity extends Activity {
         });
     }
 
+    private Button menuRow(LinearLayout form, String title, boolean divider) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        Button button = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        button.setText(title);
+        button.setTextSize(14);
+        button.setAllCaps(false);
+        button.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
+        button.setMinimumWidth(0);
+        button.setPadding(0, dp(8), dp(8), dp(8));
+        button.setMinimumHeight(dp(48));
+        row.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView arrow = label("›", 18);
+        arrow.setTextColor(mutedColor());
+        arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        arrow.setOnClickListener(view -> {
+            if (button.isEnabled()) button.performClick();
+        });
+        arrow.setFocusable(false);
+        row.addView(arrow);
+        form.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        if (divider) addDivider(form);
+        return button;
+    }
+
     private void showMaintenance(String id, String name, boolean online, boolean supported,
-                                 boolean sshServiceSupported, String agentDigest, boolean agentUpdateSupported,
-                                 boolean runfileSupported, boolean runfileAutoChecksum, boolean amdDriverCheckSupported) {
+                                 boolean sshServiceSupported, boolean agentUpdateSupported,
+                                 boolean runfileAutoChecksum, boolean amdDriverCheckSupported) {
         if (busy || disk == null) return;
         String key = "maintenance-" + id;
         String last = preferences.getString(key, "");
-        LinearLayout form = new LinearLayout(this);
-        form.setOrientation(LinearLayout.VERTICAL);
-        if (!supported) form.addView(label("Для отправки команд обновите агент на риге.", 14));
-        else if (!online) form.addView(label("Дождитесь, пока риг появится в сети.", 14));
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(form);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("Обслуживание · " + name)
-                .setView(scroll)
-                .setNegativeButton("Закрыть", null).create();
-        if (!last.isEmpty()) {
-            settingsButton(form, "Проверить ответ последней команды").setOnClickListener(view -> {
-                dialog.dismiss();
-                readMaintenance(id, name, last);
-            });
+        LinearLayout form = editorForm();
+        boolean driverSupported = runfileAutoChecksum || amdDriverCheckSupported;
+        if (!online) {
+            form.addView(label("Дождитесь, пока риг появится в сети.", 14));
+        } else if (!supported || !driverSupported || !agentUpdateSupported || !sshServiceSupported) {
+            form.addView(label(agentUpdateSupported
+                    ? "Обновите агент рига, чтобы появились дополнительные действия."
+                    : "Обновите агент рига вручную, затем обновите статус рига.", 14));
         }
-        if (runfileSupported || amdDriverCheckSupported) {
-            Button driver = settingsButton(form, "Обновить драйвер по ссылке");
-            driver.setEnabled(online && (runfileAutoChecksum || amdDriverCheckSupported));
-            if (!runfileAutoChecksum && !amdDriverCheckSupported) {
-                form.addView(label("Обновите агент для установки драйверов по ссылке.", 14));
-            }
+
+        PanelDialog dialog = new PanelDialog("Обслуживание", form, null, null);
+        if (!last.isEmpty()) {
+            menuRow(form, "Проверить ответ последней команды", driverSupported || agentUpdateSupported || supported)
+                    .setOnClickListener(view -> {
+                        dialog.dismiss();
+                        readMaintenance(id, name, last);
+                    });
+        }
+        if (driverSupported) {
+            Button driver = menuRow(form, "Обновить драйвер по ссылке", agentUpdateSupported || supported);
+            driver.setEnabled(online);
             driver.setOnClickListener(view -> {
                 dialog.dismiss();
                 showDriverUpdate(id, name, runfileAutoChecksum, amdDriverCheckSupported);
             });
         }
-        if (!agentDigest.isEmpty()) {
-            Button update = settingsButton(form, "Обновить агент");
-            update.setEnabled(online && agentUpdateSupported);
+        if (agentUpdateSupported) {
+            Button update = menuRow(form, "Обновить агент", supported);
+            update.setEnabled(online);
             update.setOnClickListener(view -> {
                 dialog.dismiss();
                 showAgentUpdate(id, name);
             });
-            if (!agentUpdateSupported) form.addView(label("Один раз обновите агент вручную, чтобы включить обновление с GitHub.", 14));
         }
-        for (int i = 0; i < MAINTENANCE_PROFILES.length; i++) {
+        for (int i = 0; supported && i < MAINTENANCE_PROFILES.length; i++) {
             String profile = MAINTENANCE_PROFILES[i];
             if (profile.startsWith("ssh-") && !sshServiceSupported) continue;
             String title = MAINTENANCE_LABELS[i];
-            Button button = settingsButton(form, title);
-            button.setEnabled(supported && online);
+            boolean hasNext = i + 1 < MAINTENANCE_PROFILES.length
+                    && (sshServiceSupported || !MAINTENANCE_PROFILES[i + 1].startsWith("ssh-"));
+            Button button = menuRow(form, title, hasNext);
+            button.setEnabled(online);
             button.setOnClickListener(view -> {
                 dialog.dismiss();
                 String details = "Риг " + name + " · " + id.substring(0, 8);
-                new AlertDialog.Builder(this).setTitle(title).setView(selectableMessage(details))
-                        .setNegativeButton("Отмена", null)
-                        .setPositiveButton("Отправить", (confirmation, which) ->
-                                sendMaintenance(id, name, profile))
-                        .show();
+                LinearLayout confirmationForm = editorForm();
+                confirmationForm.addView(label(details, 14));
+                PanelDialog confirmation = editor(title, confirmationForm, "Отправить");
+                confirmation.primary.setOnClickListener(buttonView -> {
+                    confirmation.dismiss();
+                    sendMaintenance(id, name, profile);
+                });
             });
         }
         dialog.show();
@@ -1690,8 +1856,8 @@ public class MainActivity extends Activity {
         EditText url = editorField(form, "Ссылка или команда", 512);
         url.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         form.addView(label("Перед запуском остановите майнер. После установки перезагрузите риг вручную.", 14));
-        AlertDialog dialog = editor("Обновить драйвер · " + name, form, "Продолжить");
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        PanelDialog dialog = editor("Обновить драйвер · " + name, form, "Продолжить");
+        dialog.primary.setOnClickListener(view -> {
             String value = url.getText().toString().trim();
             String amdLink = value.replaceFirst("^amd-driver-update\\s+", "").trim();
             if (AMD_UPDATE_COMMAND.equals(value)
@@ -1726,9 +1892,9 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void findLatestNvidia(AlertDialog editor, EditText input, String id, String name,
+    private void findLatestNvidia(PanelDialog editor, EditText input, String id, String name,
                                   boolean canInstall) {
-        Button search = editor.getButton(AlertDialog.BUTTON_POSITIVE);
+        Button search = editor.primary;
         CharSequence action = search.getText();
         search.setEnabled(false);
         search.setText("Поиск драйвера…");
@@ -1754,12 +1920,9 @@ public class MainActivity extends Activity {
                 if (!canInstall) {
                     details += "\n\nДля установки нужен риг на связи с обновлённым агентом.";
                 }
-                AlertDialog confirmation = new AlertDialog.Builder(this).setTitle("Найден драйвер NVIDIA")
-                        .setView(selectableMessage(details))
-                        .setNegativeButton("Отмена", null)
-                        .setPositiveButton("Установить", (dialog, which) -> sendNvidiaInstaller(id, name, installer))
-                        .show();
-                confirmation.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(canInstall);
+                PanelDialog found = confirmation("Найден драйвер NVIDIA", details, "Установить",
+                        () -> sendNvidiaInstaller(id, name, installer));
+                found.primary.setEnabled(canInstall);
             });
         });
     }
@@ -1885,24 +2048,20 @@ public class MainActivity extends Activity {
 
     private void showMaintenanceResult(String id, String name, String commandId, String content,
                                        boolean offerAmdInstall) {
-        ScrollView scroll = new ScrollView(this);
+        LinearLayout form = editorForm();
         TextView output = label(content, 14);
         output.setTypeface(android.graphics.Typeface.MONOSPACE);
-        int padding = Math.round(20 * getResources().getDisplayMetrics().density);
-        output.setPadding(padding, padding, padding, padding);
-        scroll.addView(output);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("Ответ · " + name + " · " + commandId.substring(0, 8))
-                .setView(scroll)
-                .setNegativeButton("Закрыть", null)
-                .setNeutralButton("Копировать", null)
-                .setPositiveButton(offerAmdInstall ? "Установить пакеты AMD" : "Проверить ответ",
-                        (answerDialog, which) -> {
-                            if (offerAmdInstall) sendMaintenance(id, name, "amd");
-                            else readMaintenance(id, name, commandId);
-                        })
-                .show();
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> copyText("Ответ рига", content));
+        output.setTextIsSelectable(true);
+        form.addView(output);
+        PanelDialog dialog = new PanelDialog("Ответ · " + name + " · " + commandId.substring(0, 8),
+                form, offerAmdInstall ? "Установить пакеты AMD" : "Проверить ответ", "Копировать");
+        dialog.show();
+        dialog.primary.setOnClickListener(view -> {
+            dialog.dismiss();
+            if (offerAmdInstall) sendMaintenance(id, name, "amd");
+            else readMaintenance(id, name, commandId);
+        });
+        dialog.secondary.setOnClickListener(view -> copyText("Ответ рига", content));
     }
 
     private void showMinerLog(JSONObject rig, String id, String name) {
@@ -1915,15 +2074,15 @@ public class MainActivity extends Activity {
         EditText lines = editorField(form, "Последние строки (1–50)", 2);
         lines.setInputType(InputType.TYPE_CLASS_NUMBER);
         lines.setText("4");
-        AlertDialog dialog = editor("Логи майнера · " + name, form, "Запросить лог");
+        PanelDialog dialog = editor("Логи майнера · " + name, form, "Запросить лог");
         if (!last.isEmpty()) {
             settingsButton(form, "Последний ответ").setOnClickListener(view -> {
                 dialog.dismiss();
                 readMaintenance(id, name, last);
             });
         }
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(online(rig));
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        dialog.primary.setEnabled(online(rig));
+        dialog.primary.setOnClickListener(view -> {
             String filename = path.getText().toString().trim();
             if (!filename.startsWith("/var/log/miner/")) {
                 path.setError("Укажите путь внутри /var/log/miner.");
@@ -1972,20 +2131,12 @@ public class MainActivity extends Activity {
                                 .format(new java.util.Date(seen * 1000));
                         content = "Получено с рига " + updated + "\n\n" + content;
                     }
-                    ScrollView scroll = new ScrollView(this);
-                    TextView log = label(content, 14);
+                    TextView log = selectableMessage(content);
                     log.setTypeface(android.graphics.Typeface.MONOSPACE);
-                    int padding = Math.round(20 * getResources().getDisplayMetrics().density);
-                    log.setPadding(padding, padding, padding, padding);
-                    scroll.addView(log);
-                    AlertDialog dialog = new AlertDialog.Builder(this)
-                            .setTitle("Журнал · " + name + " · " + id.substring(0, 8))
-                            .setView(scroll)
-                            .setNeutralButton("Копировать", null)
-                            .setPositiveButton("Закрыть", null)
-                            .show();
-                    dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view ->
-                            copyText("Журнал рига", log.getText()));
+                    PanelDialog dialog = new PanelDialog("Журнал · " + name + " · " + id.substring(0, 8),
+                            log, "Копировать", null);
+                    dialog.primary.setOnClickListener(view -> copyText("Журнал рига", log.getText()));
+                    dialog.show();
                 });
             } catch (Exception error) {
                 showError(error);
@@ -2004,14 +2155,10 @@ public class MainActivity extends Activity {
         row.addView(button, size);
         button.setOnClickListener(view -> {
             if (busy) return;
-            new AlertDialog.Builder(this).setTitle(title)
-                    .setView(selectableMessage("Риг " + name + " · " + id.substring(0, 8)))
-                    .setNegativeButton("Отмена", null)
-                    .setPositiveButton("Отправить", (dialog, which) -> {
-                        if ("poweroff".equals(action)) sendMaintenance(id, name, "poweroff");
-                        else send(id, action, null);
-                    })
-                    .show();
+            confirmation(title, "Риг " + name + " · " + id.substring(0, 8), "Отправить", () -> {
+                if ("poweroff".equals(action)) sendMaintenance(id, name, "poweroff");
+                else send(id, action, null);
+            });
         });
     }
 
@@ -2048,7 +2195,6 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (loginDialog != null) loginDialog.dismiss();
-        if (settingsDialog != null) settingsDialog.dismiss();
         network.shutdownNow();
         super.onDestroy();
     }
